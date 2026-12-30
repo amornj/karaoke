@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Local Karaoke",
+  "version": "0.1.0",
+  "description": "Local GPU vocal removal for browser audio, with optional delayed video for tab mirroring.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1:8765/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Local Karaoke" },
+  "web_accessible_resources": [{
+    "resources": ["audio-worklet.js", "engine.js", "codec.js"],
+    "matches": ["https://www.youtube.com/*", "http://127.0.0.1/*", "http://localhost/*"]
+  }],
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'; connect-src http://127.0.0.1:8765" }
+}

@@ -1,0 +1,7 @@
+# Install the CUDA PyTorch wheels first; see scripts/setup.ps1.
+demucs==4.0.1
+fastapi==0.128.0
+uvicorn==0.40.0
+numpy==2.3.5
+httpx==0.28.1
+pytest==9.0.2

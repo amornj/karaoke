@@ -3,28 +3,30 @@ import { StreamEngine } from "./engine.js";
 class KaraokeProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    this.epoch = 0;
-    this.emit = message => {
-        const transfer = message.samples ? [message.samples.buffer] : [];
-        this.port.postMessage({ ...message, epoch: this.epoch }, transfer);
-    };
-    this.engine = new StreamEngine({ rate: sampleRate, ...options.processorOptions, emit: this.emit });
+    this.engine = new StreamEngine({ delay: options.processorOptions.delay, emit: event => {
+      this.port.postMessage({ ...event, epoch: this.epoch }, event.samples ? [event.samples.buffer] : []);
+    } });
+    this.paused = true;
     this.port.onmessage = ({ data }) => {
-      if (data.type === "reset") {
+      if (data.type === "pause") {
         this.epoch = data.epoch;
-        if (this.engine.delay !== Math.round(data.delay * sampleRate)) {
-          this.engine = new StreamEngine({ rate: sampleRate, delay: data.delay, realtime: data.realtime, emit: this.emit });
-        } else this.engine.reset();
-        this.engine.active = data.active;
+        this.engine.reset();
+        this.paused = true;
+      } else if (data.type === "reset") {
+        this.paused = false;
+        this.epoch = data.epoch;
+        this.engine.reset();
         this.engine.amount = data.amount;
-      } else if (data.type === "result" && data.epoch === this.epoch) {
+      } else if (data.type === "mix") {
+        this.engine.amount = data.amount;
+      } else if (data.epoch === this.epoch && data.type === "result") {
         this.engine.accept(data.sequence, data.samples);
-      } else if (data.type === "amount") this.engine.amount = data.amount;
+      }
     };
   }
 
   process(inputs, outputs) {
-    this.engine.process(inputs[0] || [], outputs[0]);
+    if (!this.paused) this.engine.process(inputs[0] || [], outputs[0]);
     return true;
   }
 }

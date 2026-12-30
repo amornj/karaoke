@@ -1,95 +1,66 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { StreamEngine } from "../extension/engine.js";
-import { pcmPacket, readPacket, toBase64, fromBase64, FRAMES } from "../extension/codec.js";
+import { StreamEngine, DELAY } from "../extension/engine.js";
+import { LENGTH, BLOCK, FADE, OUTPUT, analyze, subtract } from "../extension/spectral.js";
 
-test("overlap-add produces continuous delayed audio across ring wraps", () => {
-  const pending = [];
-  const engine = new StreamEngine({ rate: 10, delay: 8, emit: event => pending.push(event) });
-  engine.active = true;
-  const history = [];
-  for (let position = 0; position < 500; position++) {
-    const input = Math.sin(position * 0.31) * 0.2;
-    history.push(input);
-    const output = [new Float32Array(1), new Float32Array(1)];
-    engine.process([Float32Array.of(input), Float32Array.of(-input)], output);
-    while (pending.length) {
-      const event = pending.shift();
-      assert.equal(event.type, "chunk");
-      // An identity model reveals timing and crossfade discontinuities exactly.
-      engine.accept(event.sequence, event.samples);
-    }
-    const expected = position >= 80 ? history[position - 80] : 0;
-    assert.ok(Math.abs(output[0][0] - expected) < 1e-6, `position ${position}`);
-    assert.ok(Math.abs(output[1][0] + expected) < 1e-6, `right position ${position}`);
+test("neural branch reconstruction preserves stereo time alignment", () => {
+  const audio = new Float32Array(2*LENGTH);
+  let seed = 7;
+  for (let i = 0; i < audio.length; i++) {
+    seed = (Math.imul(seed,1664525)+1013904223) >>> 0;
+    audio[i] = seed / 4294967296 - 0.5;
   }
+  // The model intentionally omits the Nyquist bin. Suppress that bin in
+  // this reconstruction fixture with a short symmetric smoothing kernel.
+  for (let i=1; i<audio.length; i++) audio[i]=(audio[i]+audio[i-1])/2;
+  const spectrum = analyze(audio);
+  const result = subtract(audio, audio.map(x => x*0.25), spectrum.map(x => x*0.5));
+  let error = 0, energy = 0;
+  // The final reserve extends into HTDemucs' zero-padded iSTFT boundary.
+  for (let i = 0; i < (BLOCK+FADE)*2; i++) {
+    const expected = audio[(i%2)*LENGTH + LENGTH-OUTPUT + (i>>1)] * 0.25;
+    error += (result[i]-expected)**2;
+    energy += expected**2;
+  }
+  assert.ok(error/energy < 0.001);
 });
 
-test("late inference is surfaced and a reset cannot replay buffered sound", () => {
-  const events = [];
-  const engine = new StreamEngine({ rate: 10, delay: 8, emit: event => events.push(event) });
-  engine.active = true;
-  for (let i = 0; i < 81; i++) engine.process([Float32Array.of(0.2)], [new Float32Array(1), new Float32Array(1)]);
-  assert.equal(events.filter(e => e.type === "error").length, 1);
-  engine.reset();
-  const output = [new Float32Array(1), new Float32Array(1)];
-  engine.process([Float32Array.of(0)], output);
-  assert.equal(output[0][0], 0);
-  engine.active = false;
-  engine.process([Float32Array.of(0.3)], output);
-  assert.ok(Math.abs(output[0][0] - 0.3) < 1e-6);
-});
-
-test("short-context stream starts in 60 ms and plays continuously at 100 ms", () => {
-  const pending = [];
-  const rate = 1000;
-  const engine = new StreamEngine({ rate, delay: 0.1, realtime: true, emit: e => pending.push(e) });
-  engine.active = true;
-  const history = [];
-  for (let position = 0; position < 2000; position++) {
-    const value = Math.sin(position * 0.11) * 0.2;
-    history.push(value);
-    const output = [new Float32Array(1), new Float32Array(1)];
-    engine.process([Float32Array.of(value)], output);
-    while (pending.length) {
-      const event = pending.shift();
-      assert.equal(event.type, "chunk");
-      if (event.sequence === 0) assert.equal(position, 59);
-      assert.equal(event.samples.length, (event.sequence === 0 ? 60 : 40) * 2);
-      const crop = new Float32Array(engine.frames * 2);
-      for (let i = 0; i < engine.frames; i++) {
-        crop[i * 2] = crop[i * 2 + 1] = history[event.sequence * engine.hop + i];
+test("overlapping stereo estimates stay aligned through multiple ring wraps", () => {
+  const chunks = [];
+  const engine = new StreamEngine({ emit: e => { if (e.type==="chunk") chunks.push(e); } });
+  const output = [new Float32Array(128),new Float32Array(128)];
+  const input = [new Float32Array(128).fill(0.7), new Float32Array(128).fill(-0.5)];
+  for (let t = 0; t < DELAY*6; t+=128) {
+    engine.process(input,output);
+    for (const chunk of chunks.splice(0)) {
+      const estimate = new Float32Array(OUTPUT*2);
+      for (let i=0; i<estimate.length; i+=2) {
+        estimate[i] = 0.25;
+        estimate[i+1] = -0.125;
       }
-      engine.accept(event.sequence, crop);
+      engine.accept(chunk.sequence,estimate);
     }
-    const expected = position >= 100 ? history[position - 100] : 0;
-    assert.ok(Math.abs(output[0][0] - expected) < 1e-6, `position ${position}`);
+    if (t >= DELAY) {
+      assert.ok(output[0].every(x => Math.abs(x-0.25)<1e-6));
+      assert.ok(output[1].every(x => Math.abs(x+0.125)<1e-6));
+    }
   }
+  assert.equal(engine.missed,0);
 });
 
-test("vocal amount blends the delayed original with the separated result", () => {
-  let engine;
-  engine = new StreamEngine({ rate: 10, delay: 8, emit: event => {
-    if (event.type === "chunk") engine.accept(event.sequence, event.samples.fill(0));
-  } });
-  engine.active = true;
-  engine.amount = 0.75;
-  const output = [new Float32Array(1), new Float32Array(1)];
-  for (let i = 0; i < 100; i++) engine.process([Float32Array.of(0.4)], output);
-  assert.ok(Math.abs(output[0][0] - 0.1) < 1e-6);
-});
-
-test("stereo PCM envelope round trips and rejects a mismatched response", () => {
-  const samples = new Float32Array(FRAMES * 2);
-  samples[0] = -1;
-  samples[1] = 0.25;
-  samples[2] = 1;
-  samples[3] = NaN;
-  const packet = fromBase64(toBase64(pcmPacket(19, samples)));
-  const result = readPacket(packet, 19);
-  assert.equal(result[0], -1);
-  assert.equal(result[1], 0.25);
-  assert.equal(result[2], 32767 / 32768);
-  assert.equal(result[3], 0);
-  assert.throws(() => readPacket(packet, 20), /Invalid response/);
+test("missed AI windows never open the original vocal path or extend the delay", () => {
+  const engine = new StreamEngine({ emit: () => {} });
+  const render = () => {
+    const out = [new Float32Array(128),new Float32Array(128)];
+    engine.process([new Float32Array(128).fill(0.7)],out);
+    return out[0];
+  };
+  for (let t = 0; t < DELAY*4; t+=128) assert.ok(render().every(x=>x===0));
+  assert.ok(engine.missed>0);
+  engine.accept(0,new Float32Array(2*OUTPUT).fill(1));
+  assert.ok(render().every(x=>x===0));
+  engine.reset();
+  engine.amount=0.5;
+  for (let i=0; i<DELAY; i+=128) assert.ok(render().every(x=>x===0));
+  assert.ok(render().every(x=>Math.abs(x-0.35)<1e-6));
 });

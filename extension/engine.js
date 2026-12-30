@@ -1,104 +1,90 @@
-// Pure DSP state; also exercised outside Chrome with node --test.
+import { LENGTH, BLOCK, FADE, OUTPUT } from "./spectral.js";
+
+export const DELAY = 12288;
+
+// Pick a single sample delay before connecting the processor. No rebuffering
+// or moving playback boundaries when an individual window takes longer.
+export function bufferFor(ms) {
+  if (ms < 35) return 9728;
+  if (ms < 58) return DELAY;
+  return 13312;
+}
+
+// The worklet owns the sample clock. Only AI output for the corresponding
+// input window can enter playback. Late windows expire without resetting time.
 export class StreamEngine {
-  constructor({ rate = 44100, seconds = 4, hop = 3, delay = 8, realtime = false, emit = () => {} } = {}) {
-    this.rate = rate;
-    this.realtime = realtime;
-    this.contextFrames = Math.round(rate * (realtime ? 0.06 : seconds));
-    this.frames = Math.round(rate * (realtime ? 0.05 : seconds));
-    this.hop = Math.round(rate * (realtime ? 0.04 : hop));
-    this.lookahead = realtime ? Math.round(rate * 0.01) : 0;
-    this.overlap = this.frames - this.hop;
-    this.delay = Math.round(rate * delay);
-    this.capacity = this.delay + this.frames + rate;
+  constructor({ emit, delay = DELAY }) {
+    this.delay = delay;
     this.emit = emit;
-    this.capture = [new Float32Array(this.contextFrames), new Float32Array(this.contextFrames)];
-    this.dry = [new Float32Array(this.capacity), new Float32Array(this.capacity)];
-    this.wet = [new Float32Array(this.capacity), new Float32Array(this.capacity)];
-    this.weight = new Float32Array(this.capacity);
-    this.active = false;
+    this.capture = new Float32Array(LENGTH*2);
+    this.original = new Float32Array(this.delay*2);
+    this.wet = new Float32Array(this.delay*2);
+    this.weights = new Float32Array(this.delay);
     this.amount = 1;
     this.reset();
   }
 
   reset() {
-    this.position = 0;
-    this.sequence = 0;
-    this.failed = false;
-    for (const channel of [...this.capture, ...this.dry, ...this.wet]) channel.fill(0);
-    this.weight.fill(0);
+    this.position = this.sequence = this.missed = this.frames = 0;
+    this.lastAccepted = -1;
+    this.capture.fill(0);
+    this.wet.fill(0);
+    this.original.fill(0);
+    this.weights.fill(0);
   }
 
   accept(sequence, samples) {
-    if (samples.length !== this.frames * 2) throw new Error("Invalid processed audio length");
-    const start = sequence * this.hop + this.delay;
-    const skipped = Math.max(0, this.position - start);
-    if (skipped > (sequence > 0 ? this.overlap : 0)) {
-      this.fail("The model missed its playback deadline.");
-      return;
-    }
-    // Reject unsolicited/future output rather than allowing ring wrap corruption.
-    if (sequence >= this.sequence || start + this.frames >= this.position + this.capacity) {
-      this.fail("Processed audio is outside the playback buffer.");
-      return;
-    }
-    for (let i = skipped; i < this.frames; i++) {
-      const slot = (start + i) % this.capacity;
-      let weight = 1;
-      if (sequence > 0 && i < this.overlap) weight = i / this.overlap;
-      if (i >= this.hop) weight = (this.frames - i) / this.overlap;
-      this.weight[slot] += weight;
-      this.wet[0][slot] += samples[i * 2] * weight;
-      this.wet[1][slot] += samples[i * 2 + 1] * weight;
+    const start = sequence*BLOCK + this.delay;
+    const skip = Math.max(0, this.position - start);
+    if (!Number.isInteger(sequence) || sequence <= this.lastAccepted || sequence >= this.sequence ||
+        skip >= BLOCK || samples.length !== 2*OUTPUT) return;
+    this.lastAccepted = sequence;
+    for (let i = skip; i < OUTPUT; i++) {
+      const slot = (start+i) % this.delay;
+      const previous = this.weights[slot];
+      const remaining = Math.min(1, (OUTPUT-i)/FADE);
+      // Replace the previous forecast gradually. When a result is late,
+      // the preceding AI estimate has already covered part of this hop.
+      const blend = previous ? Math.min(1, (i-skip)/FADE) : skip ? Math.min(1,(i-skip)/128) : 1;
+      this.weights[slot] = previous*(1-blend) + blend*remaining;
+      for (let c=0; c<2; c++) {
+        const index = 2*slot+c;
+        this.wet[index] = this.wet[index]*(1-blend) + samples[2*i+c]*blend*remaining;
+      }
     }
   }
 
-  fail(message) {
-    if (!this.failed) {
-      this.failed = true;
-      this.emit({ type: "error", message });
+  analyze() {
+    const samples = new Float32Array(2*LENGTH);
+    const offset = this.position % LENGTH;
+    for (let c = 0; c < 2; c++) {
+      const base = c*LENGTH;
+      samples.set(this.capture.subarray(base+offset, base+LENGTH), base);
+      samples.set(this.capture.subarray(base,base+offset), base+LENGTH-offset);
     }
+    this.emit({ type: "chunk", sequence: this.sequence++, samples });
   }
 
   process(input, output) {
-    const count = output[0].length;
-    for (let i = 0; i < count; i++) {
-      const left = input[0]?.[i] || 0;
+    for (let i = 0; i < output[0].length; i++) {
+      const left = input[0]?.[i] ?? 0;
       const right = input[1]?.[i] ?? left;
-      if (!this.active) {
-        output[0][i] = left;
-        output[1][i] = right;
-        continue;
+      const slot = this.position % this.delay;
+      if (this.position >= this.delay && (this.position - this.delay) % BLOCK === 0) {
+        if (!this.weights[(slot + FADE) % this.delay] || this.lastAccepted < this.frames) this.missed++;
+        if (++this.frames % 10 === 0) this.emit({ type: "stats", frames: this.frames, missed: this.missed });
       }
-      const at = this.position;
-      const captureAt = at % this.contextFrames;
-      this.capture[0][captureAt] = left;
-      this.capture[1][captureAt] = right;
-      const future = (at + this.delay) % this.capacity;
-      this.dry[0][future] = left;
-      this.dry[1][future] = right;
-      if (at + 1 === this.sequence * this.hop + this.frames + this.lookahead) {
-        const count = this.realtime && this.sequence > 0 ? this.hop : this.contextFrames;
-        const samples = new Float32Array(count * 2);
-        for (let j = 0; j < count; j++) {
-          const slot = ((at + 1 - count + j) % this.contextFrames + this.contextFrames) % this.contextFrames;
-          samples[j * 2] = this.capture[0][slot];
-          samples[j * 2 + 1] = this.capture[1][slot];
-        }
-        const sequence = this.sequence++;
-        this.emit({ type: "chunk", sequence, samples, realtime: this.realtime });
+      for (let c = 0; c < 2; c++) {
+        const index = 2*slot+c;
+        // Missing AI samples fade to silence at the overlap edge. Only the
+        // user's explicit mix setting can admit the original voice.
+        const value = this.wet[index]*this.amount + this.original[index]*(1-this.amount);
+        output[c][i] = Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : 0;
+        this.wet[index] = 0;
+        this.original[index] = this.capture[c*LENGTH + this.position % LENGTH] = c ? right : left;
       }
-      const slot = at % this.capacity;
-      const weight = this.weight[slot];
-      if (at >= this.delay && weight < 0.001) this.fail("The local model could not keep up with playback.");
-      for (let channel = 0; channel < 2; channel++) {
-        const processed = weight ? this.wet[channel][slot] / weight : 0;
-        output[channel][i] = this.failed ? 0 : Math.max(-1, Math.min(1,
-          processed * this.amount + this.dry[channel][slot] * (1 - this.amount)));
-        this.wet[channel][slot] = 0;
-        this.dry[channel][slot] = 0;
-      }
-      this.weight[slot] = 0;
-      this.position++;
+      this.weights[slot] = 0;
+      if (++this.position === this.sequence*BLOCK + OUTPUT) this.analyze();
     }
   }
 }

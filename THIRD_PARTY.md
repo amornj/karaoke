@@ -1,10 +1,9 @@
-# Third-party components
+# Third-party notices
 
-No third-party code or model weights are vendored in the extension.
+The unpacked extension includes these local components. See [the bundled licenses](extension/NOTICE.txt).
 
-- [Demucs](https://github.com/facebookresearch/demucs), Meta Platforms, Inc. and affiliates: MIT license. The Python package downloads the official `htdemucs` weights using the upstream hash-checking loader. Review the upstream repository for model and dataset provenance.
-- [PyTorch](https://github.com/pytorch/pytorch) and [torchaudio](https://github.com/pytorch/audio): BSD-style licenses and their bundled third-party notices. Installed separately in the local virtual environment.
-- [FastAPI](https://github.com/fastapi/fastapi), [Uvicorn](https://github.com/encode/uvicorn), [NumPy](https://github.com/numpy/numpy), and their dependencies: see each installed package's license and notices.
-- [Playwright](https://github.com/microsoft/playwright): Apache-2.0; development tests only.
+- [Meta HTDemucs](https://github.com/facebookresearch/demucs) via Demucs 4.0.1. The ONNX export includes both branches of the trained separator with a short context and outputs restricted to vocals.
+- [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) WebGPU module and single-threaded supporting WASM runtime. See package-lock.json for versions.
+- [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) pitch worklet with the embedded binary extracted for local compilation. A local JavaScript worklet handles restrictive player environments.
 
-The project's MIT license applies to its original code, not to external dependencies, model assets or input media.
+PyTorch and Demucs are used by the optional export tooling. Playwright is used for browser testing. Their original licenses apply.

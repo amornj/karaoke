@@ -1,78 +1,140 @@
+// Isolated content script. The page never handles model data or audio packets.
 (() => {
   if (globalThis.__karaokeRelay) return;
   globalThis.__karaokeRelay = true;
-  const channel = crypto.randomUUID();
-  const codec = import(chrome.runtime.getURL("codec.js"));
-  let active = false;
-  let currentEpoch = -1;
-  let inFlight = false;
-  let lastInference = 0;
-  let lastStatusAt = 0;
-  let latency = 0;
-  let streamId = crypto.randomUUID();
-  let queue = [];
-  const post = message => window.postMessage({ source: "local-karaoke-extension", channel, ...message }, location.origin);
-  const status = (text, running = active) => chrome.runtime.sendMessage({
-    type: "page-status", active: running, text, inference: lastInference, latency,
-  }).catch(() => {});
+  const sources = new WeakMap();
+  let context, moduleReady, gpu, session;
+  let generation = 0;
+  let bufferSamples;
 
-  async function pump() {
-    if (inFlight) return;
-    inFlight = true;
-    try {
-      while (queue.length) {
-        const data = queue.shift();
-        if (!active || data.epoch !== currentEpoch) continue;
-        try {
-          const { pcmPacket, toBase64, fromBase64, readPacket } = await codec;
-          const packet = pcmPacket(data.sequence, data.samples, data.realtime);
-          const result = await chrome.runtime.sendMessage({ type: "separate", audio: toBase64(packet), streamId });
-          if (!active || data.epoch !== currentEpoch) continue;
-          if (!result.ok) throw new Error(result.error);
-          lastInference = result.inference;
-          post({ type: "result", epoch: data.epoch, sequence: data.sequence,
-            samples: readPacket(fromBase64(result.audio), data.sequence, data.realtime) });
-          if (performance.now() - lastStatusAt > 750) {
-            status(`Removing vocals · ${Math.round(lastInference)} ms inference · automatic sync`);
-            lastStatusAt = performance.now();
-          }
-        } catch (error) {
-          if (active && data.epoch === currentEpoch) post({ type: "error", message: error.message });
-        }
-      }
-    } finally { inFlight = false; }
+  function report(text, stats = {}) {
+    chrome.runtime.sendMessage({ type: "page-status", active: Boolean(session), text,
+      latency: session ? Math.round(bufferSamples*1000 / context.sampleRate) : 0, ...stats }).catch(() => {});
   }
 
-  window.addEventListener("message", ({ source, data }) => {
-    if (source !== window || data?.source !== "local-karaoke-page" || data.channel !== channel) return;
-    if (data.type === "status") {
-      active = Boolean(data.active);
-      latency = data.latency || latency;
-      status(data.text);
-    } else if (data.type === "reset") {
-      currentEpoch = data.epoch;
-      streamId = crypto.randomUUID();
-      queue = [];
-    } else if (data.type === "chunk" && active && data.epoch === currentEpoch) {
-      if (queue.length >= 8) {
-        queue = [];
-        post({ type: "overload", message: "The local model is behind playback." });
-      } else {
-        queue.push(data);
-        pump();
-      }
+  function stop(message = "Original audio restored") {
+    generation++;
+    if (session) {
+      const { node, source, listeners, sessionEffects } = session;
+      session = undefined;
+      listeners.abort();
+      sessionEffects.dispose();
+      source.disconnect();
+      source.connect(context.destination);
+      node.disconnect();
     }
-  });
+    gpu?.destroy();
+    gpu = undefined;
+    report(message);
+  }
+
+  async function start({ options, worklet }) {
+    if (session || gpu) stop();
+    const attempt = ++generation;
+    const media = [...document.querySelectorAll("video,audio")].filter(el => el.readyState >= 1);
+    const video = media.find(el => !el.paused && el.clientWidth) || media.find(el => !el.paused) || media[0];
+    if (!video || video.paused) throw new Error("Press play in the player first.");
+    report("Preparing Chrome WebGPU…");
+    context ??= new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
+    await context.resume();
+    if (context.state !== "running") throw new Error("Click play in the player and try again.");
+    moduleReady ??= context.audioWorklet.addModule(worklet);
+    await moduleReady;
+    if (attempt !== generation) return;
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden","true");
+    frame.tabIndex = -1;
+    frame.style.cssText = "position:fixed;left:-10px;top:0;width:1px;height:1px;border:none;pointer-events:none";
+
+    frame.src = chrome.runtime.getURL("inference.html");
+    const { port1: port, port2 } = new MessageChannel();
+    const model = { port, destroy() { port.close(); frame.remove(); } };
+    gpu = model;
+    let startupTimer;
+    const ready = new Promise((resolve, reject) => {
+      port.onmessage = ({ data }) => data.type === "ready" ? resolve(data) : reject(new Error(data.message));
+      frame.onload = () => frame.contentWindow.postMessage("init", new URL(frame.src).origin, [port2]);
+      startupTimer = setTimeout(() => reject(new Error("WebGPU startup timed out")), 60000);
+    });
+    document.documentElement.append(frame);
+    const info = await ready.finally(() => clearTimeout(startupTimer));
+    if (!video.isConnected) { model.destroy(); throw new Error("Player changed. Start again."); }
+    if (generation !== attempt) { model.destroy(); return; }
+    bufferSamples = info.delay;
+    const node = new AudioWorkletNode(context, "local-karaoke", {
+      processorOptions: { delay: bufferSamples }, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit",
+    });
+    const { effects } = await import(chrome.runtime.getURL("effects.js"));
+    if (generation !== attempt) return;
+    let source = sources.get(video);
+    if (!source) {
+      source = context.createMediaElementSource(video);
+      sources.set(video, source);
+      source.connect(context.destination);
+    }
+    const listeners = new AbortController();
+    const sessionEffects = effects(context, node, video, listeners);
+    session = { node, source, listeners, sessionEffects, options };
+    await sessionEffects.update(options);
+    if (generation !== attempt) return;
+    let epoch = 0;
+    const latency = Math.round(bufferSamples*1000 / context.sampleRate);
+    const reset = () => {
+      if (video.paused) { port.postMessage({ type: "pause", epoch: ++epoch }); return; }
+      port.postMessage({ type: "reset", epoch: ++epoch, amount: session.options.amount });
+    };
+    // Transfer the render port directly to the extension frame. A busy YouTube
+    // main thread cannot delay either leg of the AI exchange.
+    node.onprocessorerror = () => {
+      if (session?.node === node) report("Audio processing stopped. Restore original audio to retry.");
+    };
+    port.onmessage = ({ data }) => {
+      if (session?.node !== node) return;
+      if (data.type === "error") {
+        report("AI stopped · " + data.message + " · Restore original audio to retry.");
+        port.close();
+        return;
+      }
+      if (data.type === "stats" && data.epoch === epoch) {
+        const text = data.missed / data.frames > 0.1
+          ? "GPU overloaded · " + data.missed + "/" + data.frames + " late · close other GPU apps"
+          : `WebGPU · ${latency} ms audio buffer · ${data.missed}/${data.frames} late`;
+        report(text,
+          { inference: data.inference, missed: data.missed, frames: data.frames });
+      }
+    };
+    for (const event of ["seeking", "playing", "ratechange"]) {
+      video.addEventListener(event, reset, { signal: listeners.signal });
+    }
+    video.addEventListener("pause", () => {
+      port.postMessage({ type: "pause", epoch: ++epoch });
+    }, { signal: listeners.signal });
+    document.addEventListener("yt-navigate-start", () => stop("Page changed. Enable on the next video."),
+      { signal: listeners.signal });
+    port.postMessage({ type: "attach" }, [node.port]);
+    reset();
+    source.disconnect();
+    source.connect(node);
+    report(`Connected · WebGPU · ${info.name} · ${latency} ms audio buffer`);
+  }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if (message.type === "configure") {
-      active = true;
-      post({ type: "configure", options: message.options, worklet: message.worklet });
+    if (message.type === "current") {
+      respond({ options: session?.options });
+    } else if (message.type === "configure") {
+      const starting = start(message);
+      const current = generation;
+      starting.catch(error => { if (current === generation) stop(error.message); });
       respond({ active: true });
+    } else if (message.type === "adjust" || message.type === "transport") {
+      if (!session) { respond({ error: "Enable processing first" }); return; }
+      if (message.type === "adjust") session.options = message.options;
+      const task = message.type === "adjust" ? session.sessionEffects.update(message.options)
+        : Promise.resolve().then(() => session.sessionEffects.transport(message.action));
+      task.then(result => respond(result || { active: true })).catch(error => respond({ error: error.message }));
+      return true;
     } else if (message.type === "stop") {
-      active = false;
-      post({ type: "stop" });
-      status("Original audio restored", false);
+      stop();
       respond({ active: false });
     }
   });

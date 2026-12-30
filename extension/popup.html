@@ -1,21 +1,41 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local Karaoke</title><link rel="stylesheet" href="popup.css"></head>
+<head>
+  <meta charset="utf-8">
+  <title>Local Karaoke</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
 <body>
-  <header><div class="mark" aria-hidden="true">♫</div><div><h1>Local Karaoke</h1><p>YOUR MUSIC. YOUR GPU.</p></div><span class="local">LOCAL</span></header>
+  <header><span class="mark" aria-hidden="true">♫</span><h1>Local Karaoke</h1><span id="connection">Checking GPU…</span></header>
   <main>
-    <section class="connection"><span id="dot" class="dot"></span><div><strong id="device">Connect your audio engine</strong><p id="model">Demucs · NVIDIA CUDA</p></div><button id="refresh" class="icon" title="Check local service" aria-label="Check local service">↻</button></section>
-    <label class="label" for="token">Pairing token</label>
-    <div class="token-row"><input id="token" type="password" autocomplete="off" placeholder="Paste from the server terminal" spellcheck="false"><button id="pair" class="small">Connect</button></div>
-    <p class="hint">Start once with <code>scripts/start.ps1</code>. Audio stays on this PC.</p>
-    <div class="divider"></div>
-    <div class="setting"><label for="amount">Vocal removal</label><output id="amount-value" for="amount">100%</output></div>
-    <input id="amount" type="range" min="0" max="100" value="100"><div class="range-labels"><span>Original</span><span>Instrumental</span></div>
-    <button id="start" class="primary">Remove vocals in this tab <span>↗</span></button>
-    <button id="stop" class="secondary">Restore original audio</button>
-    <p id="status" role="status" aria-live="polite">Ready when you are</p>
-    <aside><strong>Taking it to the TV?</strong><p>Choose Chrome → Cast → Sources → <b>Cast tab</b>. Keep tab mirroring active. YouTube’s Cast button sends the original audio.</p></aside>
+    <div class="setting"><label for="amount">AI vocal removal</label><output id="amount-value">100%</output></div>
+    <input type="range" id="amount" min="0" max="100" value="100">
+    <div class="range-labels"><span>Original</span><span>Instrumental</span></div>
+    <button class="primary" id="start">Remove vocals in this tab</button>
+    <button class="secondary" id="stop">Restore original audio</button>
+    <p id="status" role="status">Ready when you are</p>
+    <section aria-label="Playback">
+      <div class="row">
+        <button data-action="previous" title="Previous video">|◀</button>
+        <button data-action="back">−5s</button>
+        <button data-action="toggle">Play / pause</button>
+        <button data-action="forward">+5s</button>
+        <button data-action="next" title="Next video">▶|</button>
+      </div>
+      <div class="row">
+        <button data-action="a">Set A</button><button data-action="b">Set B</button><button data-action="clear">Clear loop</button>
+      </div>
+      <p id="loop" role="status"></p>
+    </section>
+    <div class="setting"><label for="pitch">Key · semitones</label><output id="pitch-value">0</output></div>
+    <div class="row"><button id="down">−1</button><input id="pitch" type="range" min="-12" max="12" step="0.01" value="0"><button id="up">+1</button></div>
+    <label><input id="formants" type="checkbox" checked> Preserve formants</label>
+    <div class="setting"><label for="mode">Sound mode</label><select id="mode"><option>Natural</option><option>Warm</option><option>Bright</option><option>Studio</option><option>Concert</option><option>Custom</option></select></div>
+    <details><summary>8-band EQ &amp; filters</summary><div id="equalizer"></div></details>
+    <details><summary>Reverb &amp; chorus</summary><div id="space"></div></details>
+    <div class="row"><button id="save">Save for this song</button><button id="reset">Reset settings</button></div>
+    <p class="hint" id="model">HTDemucs · WebGPU · Audio stays on this PC</p>
   </main>
-  <footer><span class="privacy-dot"></span> No cloud audio · no account · no subscription</footer>
   <script type="module" src="popup.js"></script>
-</body></html>
+</body>
+</html>

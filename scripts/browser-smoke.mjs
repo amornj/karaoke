@@ -1,11 +1,14 @@
-// Requires a running local service. Uses only locally generated test noise.
+// Local fixtures only. All player requests are fulfilled in memory.
 import { chromium } from "@playwright/test";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { cp, readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";
 
-const extension = path.resolve("extension");
-const token = (await readFile(".local/token.txt", "utf8")).trim();
+const extension = path.resolve(".local/browser-test/build");
+await cp("extension",extension,{recursive:true});
+const manifest = JSON.parse(await readFile(path.join(extension,"manifest.json"),"utf8"));
+manifest.host_permissions=["https://www.youtube.com/*"];
+await writeFile(path.join(extension,"manifest.json"), JSON.stringify(manifest));
 await mkdir(".local/browser-test", { recursive: true });
 const context = await chromium.launchPersistentContext(path.resolve(`.local/browser-test/profile-${Date.now()}`), {
   channel: "chromium", headless: true,
@@ -16,19 +19,40 @@ const errors = [];
 try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
   const extensionId = new URL(worker.url()).host;
+  if (process.env.COMPARE_REFERENCE === "1") {
+    const bench = await context.newPage();
+    await bench.goto(`chrome-extension://${extensionId}/popup.html`);
+    const audio = await readFile(".local/input.f32");
+    const reference = await readFile(".local/ref.f32");
+    const actual = await bench.evaluate(async input => {
+      const ort = await import("./ort.webgpu.min.mjs");
+      const { separate } = await import("./spectral.js");
+      ort.env.wasm.numThreads=1;
+      ort.env.wasm.wasmPaths=chrome.runtime.getURL("/");
+      const session = await ort.InferenceSession.create(new Uint8Array(await (await fetch("vocals.onnx")).arrayBuffer()),{executionProviders:["webgpu"]});
+      const result = await separate(ort,session,Float32Array.from(input));
+      return Array.from(result);
+    },Array.from(new Float32Array(audio.buffer,audio.byteOffset,audio.length/4)));
+    const ref = new Float32Array(reference.buffer,reference.byteOffset,reference.length/4);
+    assert.equal(actual.length, ref.length);
+    const mse = actual.reduce((sum, x,i) => sum+(x-ref[i])**2,0)/actual.length;
+    console.log("WebGPU vs PyTorch RMS difference:",Math.sqrt(mse));
+    assert.ok(Math.sqrt(mse) < 0.001);
+    await bench.close();
+  }
   const videoMode = process.env.VIDEO_TEST === "1";
   const media = await context.newPage();
+  await media.route("https://www.youtube.com/**", route => route.abort());
+  media.on("pageerror", error => console.log(error.message));
+
+
   media.on("pageerror", error => errors.push(error.message));
   media.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  if (process.env.STRICT_CSP === "1") {
-    await media.route("**/demo", async route => {
-      const response = await route.fetch();
-      await route.fulfill({ response, headers: { ...response.headers(),
-        "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:" } });
-    });
-  }
-  await media.goto("http://127.0.0.1:8765/demo");
-  const frames = 44100 * Math.max(45, Number(process.env.TEST_SECONDS || 12) + 15);
+  await media.route("**/demo", route => route.fulfill({ contentType: "text/html",
+    headers: { "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-src 'self' https:; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'" }, body: '<input id="file" type="file"><video id="media" controls style="width:800px"></video><script>document.querySelector("#file").onchange=e=>document.querySelector("#media").src=URL.createObjectURL(e.target.files[0])</script>' }));
+
+  await media.goto("https://www.youtube.com/demo");
+  const frames = 44100 * Math.max(65, Number(process.env.TEST_SECONDS || 12) + 15);
   const wav = Buffer.alloc(44 + frames * 4);
   wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22);
@@ -52,13 +76,6 @@ try {
     const button = document.createElement("button"); button.id = "subtitle-toggle"; button.textContent = "Subtitles";
     button.onclick = () => { button.textContent = button.textContent === "Subtitles" ? "Subtitles on" : "Subtitles"; };
     controls.append(button); player.append(controls);
-    window.__streamTest = { chunks: 0, adjustments: [] };
-    window.addEventListener("message", ({ data }) => {
-      if (data?.source !== "local-karaoke-page") return;
-      if (data.type === "chunk") window.__streamTest.chunks++;
-      if (data.type === "status" && data.text.includes("adjusting")) window.__streamTest.adjustments.push(data.latency);
-      if (data.type === "timing") window.__streamTest.lastTiming = data;
-    });
   });
   await media.locator("#file").setInputFiles({ name: "test-noise.wav", mimeType: "audio/wav", buffer: wav });
   await media.locator("#media").evaluate(element => element.play());
@@ -108,83 +125,68 @@ try {
   }
   const popup = await context.newPage();
   popup.on("pageerror", error => errors.push(error.message));
+  await popup.addInitScript(() => {
+    const query = chrome.tabs.query.bind(chrome.tabs);
+    chrome.tabs.query = args => args.currentWindow ? query({ url: "https://www.youtube.com/demo" }) : query(args);
+  });
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-  await popup.locator("#token").fill(token);
-  await popup.locator("#pair").click();
-  try { await popup.locator("#dot.ready").waitFor({ timeout: 20000 }); }
+
+  try { await popup.getByText("Connected", { exact: true }).waitFor({ timeout: 20000 }); }
   catch (error) {
     console.log("Popup state:", await popup.locator("body").innerText());
     console.log("Page errors:", errors);
     throw error;
   }
-  assert.equal(await popup.locator("#pair").innerText(), "Connected");
+  assert.equal(await popup.locator("#connection").innerText(), "Connected");
   assert.equal(await popup.locator("#delay,#delay-video").count(), 0);
   await popup.screenshot({ path: ".local/browser-test/popup.png", fullPage: true });
   await media.bringToFront();
-  const start = await popup.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/demo" });
-    return chrome.runtime.sendMessage({ type: "start", tabId: tab.id,
-      options: { amount: 1 } });
-  });
-  assert.equal(start.ok, true, JSON.stringify(start));
-  await media.waitForFunction(() => window.__streamTest.chunks > 0, { timeout: 10000 });
-  assert.equal(await media.getByText("Buffering", { exact: false }).count(), 0);
-  if (videoMode) {
-    const first = await media.locator("[data-local-karaoke-video]").evaluate(canvas => {
-      const pixel = canvas.getContext("2d").getImageData(0, 0, 1, 1).data;
-      return { opacity: getComputedStyle(canvas).opacity, brightness: pixel[0] + pixel[1] + pixel[2] };
-    });
-    assert.equal(first.opacity, "1");
-    assert.ok(first.brightness > 100, "Initial buffering must preserve the current picture");
-  }
-  await popup.waitForFunction(async () => {
-    const [tab] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/demo" });
-    const state = await chrome.runtime.sendMessage({ type: "status", tabId: tab.id });
-    return state.active && state.inference > 0;
-  }, { timeout: 15000 });
-  // Poll through multiple windows, including past the initial playback delay.
-  for (let i = 0; i < Number(process.env.TEST_SECONDS || 12); i++) {
+  await popup.locator("#start").click();
+  await media.bringToFront();
+  let passed = false;
+  for (let i=0; i<60; i++) {
     await new Promise(resolve => setTimeout(resolve, 1000));
     const state = await popup.evaluate(async () => {
-      const [tab] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/demo" });
+      const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
       return chrome.runtime.sendMessage({ type: "status", tabId: tab.id });
     });
-    assert.equal(state.active, true, JSON.stringify(state));
-    if (i === 10) {
-      console.log("Live stream state:", JSON.stringify(state));
-      assert.ok(state.inference > 5, "Test must exercise actual GPU inference, not a silent-input shortcut");
+    console.log(state.text, state.inference);
+    if (state.frames >= 30 && !globalThis.adjusted) {
+      globalThis.adjusted = true;
+      const updated = await Promise.race([new Promise((_,reject)=>setTimeout(()=>reject(Error("Pitch initialization stalled: "+JSON.stringify(errors))),6000)),popup.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
+        return chrome.runtime.sendMessage({ type: "adjust", tabId: tab.id,
+          options: { amount: 1, pitch: 2, formants: true, room: 5, chorus: 5, eq: [1,0,0,0,0,0,0,0] } });
+      })]);
+      assert.ok(updated.ok, JSON.stringify(updated));
     }
+    if (state.frames >= Number(process.env.MIN_FRAMES || 200)) { assert.ok(state.inference > 0); assert.ok(state.missed < 3); passed = true; break; }
+    if (!state.active && !state.text.includes("Preparing")) throw Error(state.text);
   }
-  if (videoMode) {
-    assert.equal(await media.locator("canvas").count(), 1);
-    const pixel = await media.locator("canvas").evaluate(canvas => [...canvas.getContext("2d").getImageData(0, 0, 1, 1).data]);
-    assert.ok(pixel[0] + pixel[1] + pixel[2] > 100, "Delayed video must contain a captured test frame");
-    await media.locator("#subtitle-toggle").click();
-    assert.equal(await media.locator("#subtitle-toggle").innerText(), "Subtitles on");
-    const before = await media.locator("canvas").getAttribute("data-presented-frames");
-    console.log("Pre-video statistics:", JSON.stringify(await media.evaluate(() => window.__streamTest)));
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    const after = await media.locator("canvas").getAttribute("data-presented-frames");
-    const fps = (Number(after) - Number(before)) / 2;
-    assert.ok(fps >= 24, `Video should track a 30 fps source; measured ${fps} fps`);
-    console.log(`Measured delayed preview: ${fps} fps (30 fps input)`);
-    await media.screenshot({ path: ".local/browser-test/delayed-video.png" });
-    await media.locator("#media").evaluate(element => element.pause());
-    await media.locator("#media").evaluate(element => element.play());
-  } else await media.locator("#media").evaluate(element => { element.currentTime = 3; });
-  await new Promise(resolve => setTimeout(resolve, 2000));
-  const afterSeek = await popup.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/demo" });
-    return chrome.runtime.sendMessage({ type: "status", tabId: tab.id });
-  });
-  assert.equal(afterSeek.active, true, JSON.stringify(afterSeek));
-  console.log("Final stream state:", JSON.stringify(afterSeek));
-  console.log("Stream statistics:", JSON.stringify(await media.evaluate(() => window.__streamTest)));
+  assert.ok(passed, "No WebGPU processing results");
+  assert.equal(await media.locator("canvas[data-local-karaoke-video]").count(),0);
+  console.log("Testing restore and controls");
+  await media.locator("#media").evaluate(el=>el.pause());
+  await media.locator("#media").evaluate(el=>{ el.play().catch(()=>{}); });
+  await media.locator("#subtitle-toggle").click({timeout:4000});
+  assert.equal(await media.locator("#subtitle-toggle").innerText(),"Subtitles on");
+  assert.deepEqual(errors, []);
   await popup.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/demo" });
-    return chrome.runtime.sendMessage({ type: "stop", tabId: tab.id });
+    const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
+    return chrome.runtime.sendMessage({ type:"stop", tabId:tab.id });
   });
-  if (videoMode) await media.locator("[data-local-karaoke-video]").waitFor({ state: "detached" });
-  assert.equal(errors.length, 0, errors.join("\n"));
-  console.log(`Chromium extension smoke test passed: pairing, real GPU inference, continuous playback, ${videoMode ? "delayed video and pause/resume" : "seek"}, restore.`);
+  await media.locator("iframe").waitFor({state:"detached",timeout:5000});
+  console.log("Restore and controls passed");
+  await popup.locator("#start").waitFor({state:"visible"});
+  await popup.waitForFunction(() => !document.querySelector("#start").disabled);
+  await popup.locator("#start").click();
+  await media.bringToFront();
+  await popup.waitForFunction(async () => {
+    const [tab] = await chrome.tabs.query({ url:"https://www.youtube.com/demo" });
+    const result = await chrome.runtime.sendMessage({type:"status", tabId:tab.id});
+    return result.active && result.frames >= 10 && result.inference > 0;
+  }, undefined, {timeout:15000});
+  await popup.locator("#stop").click();
+  await media.locator("iframe").waitFor({state:"detached",timeout:5000});
+  console.log("Re-enable passed");
 } finally { await context.close(); }

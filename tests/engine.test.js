@@ -40,6 +40,33 @@ test("late inference is surfaced and a reset cannot replay buffered sound", () =
   assert.ok(Math.abs(output[0][0] - 0.3) < 1e-6);
 });
 
+test("short-context stream starts in 60 ms and plays continuously at 100 ms", () => {
+  const pending = [];
+  const rate = 1000;
+  const engine = new StreamEngine({ rate, delay: 0.1, realtime: true, emit: e => pending.push(e) });
+  engine.active = true;
+  const history = [];
+  for (let position = 0; position < 2000; position++) {
+    const value = Math.sin(position * 0.11) * 0.2;
+    history.push(value);
+    const output = [new Float32Array(1), new Float32Array(1)];
+    engine.process([Float32Array.of(value)], output);
+    while (pending.length) {
+      const event = pending.shift();
+      assert.equal(event.type, "chunk");
+      if (event.sequence === 0) assert.equal(position, 59);
+      assert.equal(event.samples.length, (event.sequence === 0 ? 60 : 40) * 2);
+      const crop = new Float32Array(engine.frames * 2);
+      for (let i = 0; i < engine.frames; i++) {
+        crop[i * 2] = crop[i * 2 + 1] = history[event.sequence * engine.hop + i];
+      }
+      engine.accept(event.sequence, crop);
+    }
+    const expected = position >= 100 ? history[position - 100] : 0;
+    assert.ok(Math.abs(output[0][0] - expected) < 1e-6, `position ${position}`);
+  }
+});
+
 test("vocal amount blends the delayed original with the separated result", () => {
   let engine;
   engine = new StreamEngine({ rate: 10, delay: 8, emit: event => {

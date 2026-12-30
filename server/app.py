@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from collections import OrderedDict
 import logging
 import os
 from pathlib import Path
@@ -13,7 +14,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 
-from .protocol import MAX_BODY, decode_packet, encode_packet
+from .protocol import MAX_BODY, INCREMENTAL_MAGIC, STREAM_FRAMES, decode_packet, encode_packet
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
@@ -36,6 +38,7 @@ def load_token():
 
 def create_app(separator_factory=None, token=None, device="cuda"):
     state = {"separator": None, "error": None, "busy": False, "last_ms": 0.0}
+    streams = OrderedDict()
     pairing_token = token or load_token()
 
     @asynccontextmanager
@@ -59,7 +62,7 @@ def create_app(separator_factory=None, token=None, device="cuda"):
     # storage, never in the page's MAIN world. No credentials/cookies are used.
     app.add_middleware(
         CORSMiddleware, allow_origin_regex=r"chrome-extension://[a-p]{32}",
-        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"],
+        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type", "X-Karaoke-Stream"],
         expose_headers=["X-Inference-Ms"],
     )
 
@@ -84,6 +87,8 @@ def create_app(separator_factory=None, token=None, device="cuda"):
             "model": "htdemucs", "device": separator.name if separator else "Loading model…",
             "busy": state["busy"], "last_ms": round(state["last_ms"], 1),
             "sample_rate": 44100, "chunk_seconds": 4, "hop_seconds": 3,
+            "stream_protocol": 3, "stream_hop_ms": 40,
+            "stream_inference_ms": round(max(getattr(separator, "stream_ms", [0])[1:] or [0]), 1) if separator else 0,
         }
 
     @app.post("/separate")
@@ -108,7 +113,25 @@ def create_app(separator_factory=None, token=None, device="cuda"):
                 sequence, audio = decode_packet(bytes(body))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            inference = asyncio.create_task(asyncio.to_thread(state["separator"].separate, audio))
+            incremental = body[:4] == INCREMENTAL_MAGIC
+            if incremental:
+                stream_id = request.headers.get("x-karaoke-stream", "")
+                if not re.fullmatch(r"[a-z0-9-]{36}", stream_id):
+                    raise HTTPException(400, "Missing stream session")
+                if sequence == 0:
+                    streams[stream_id] = {"sequence": -1, "audio": np.zeros((2, STREAM_FRAMES), dtype=np.float32)}
+                    streams.move_to_end(stream_id)
+                    while len(streams) > 4:
+                        streams.popitem(last=False)
+                session = streams.get(stream_id)
+                if session is None or session["sequence"] != sequence - 1:
+                    raise HTTPException(409, "Audio stream reset required")
+                count = audio.shape[1]
+                session["audio"] = np.concatenate((session["audio"][:, count:], audio), axis=1)
+                session["sequence"] = sequence
+                audio = session["audio"]
+            method = state["separator"].separate_stream if audio.shape[1] == STREAM_FRAMES else state["separator"].separate
+            inference = asyncio.create_task(asyncio.to_thread(method, audio))
             result = await asyncio.shield(inference)
             output = encode_packet(sequence, result)
             state["last_ms"] = (time.perf_counter() - started) * 1000

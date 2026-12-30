@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 let tabId;
 let lastStatus;
 let healthGeneration = 0;
+let tokenDirty = false;
 const setStatus = (text, error = false) => { $("status").textContent = text; $("status").classList.toggle("error", error); };
 async function request(message) {
   const result = await chrome.runtime.sendMessage(message);
@@ -16,6 +17,8 @@ async function health() {
     $("device").textContent = result.device;
     $("model").textContent = result.ready ? "htdemucs · ready on this PC" : (result.error || "First launch: downloading / loading weights…");
     $("dot").classList.toggle("ready", result.ready);
+    $("pair").textContent = result.ready && !tokenDirty ? "Connected" : "Connect";
+    $("pair").classList.toggle("connected", result.ready && !tokenDirty);
     if (result.error) setStatus(result.error, true);
     else if (result.ready && $("status").classList.contains("error")) setStatus("Local engine connected. Ready to remove vocals.");
   } catch (error) {
@@ -23,20 +26,27 @@ async function health() {
     $("device").textContent = "Audio engine disconnected";
     $("model").textContent = "Run scripts/start.ps1 to connect";
     $("dot").classList.remove("ready");
+    $("pair").textContent = "Connect";
+    $("pair").classList.remove("connected");
     setStatus(error.message, true);
   }
 }
 async function saveOptions() {
-  const options = { amount: Number($("amount").value) / 100,
-    delay: Number($("delay").value), delayVideo: $("delay-video").checked };
+  const options = { amount: Number($("amount").value) / 100 };
   await chrome.storage.local.set({ options });
   return options;
 }
 $("amount").addEventListener("input", () => { $("amount-value").textContent = $("amount").value + "%"; });
+$("token").addEventListener("input", () => {
+  tokenDirty = true;
+  $("pair").textContent = "Connect";
+  $("pair").classList.remove("connected");
+});
 $("pair").addEventListener("click", async () => {
   const token = $("token").value.trim();
   if (token.length < 32 || token.length > 128) return setStatus("Paste the full token printed by scripts/start.ps1.", true);
   await chrome.storage.local.set({ token });
+  tokenDirty = false;
   await health();
 });
 $("refresh").addEventListener("click", health);
@@ -66,9 +76,8 @@ $("token").value = saved.token || "";
 if (saved.options) {
   $("amount").value = saved.options.amount * 100;
   $("amount-value").textContent = $("amount").value + "%";
-  $("delay").value = saved.options.delay;
-  $("delay-video").checked = saved.options.delayVideo;
 }
 await poll();
 await health();
 setInterval(poll, 1000);
+setInterval(health, 4000);

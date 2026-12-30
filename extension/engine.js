@@ -1,14 +1,17 @@
 // Pure DSP state; also exercised outside Chrome with node --test.
 export class StreamEngine {
-  constructor({ rate = 44100, seconds = 4, hop = 3, delay = 8, emit = () => {} } = {}) {
+  constructor({ rate = 44100, seconds = 4, hop = 3, delay = 8, realtime = false, emit = () => {} } = {}) {
     this.rate = rate;
-    this.frames = Math.round(rate * seconds);
-    this.hop = Math.round(rate * hop);
+    this.realtime = realtime;
+    this.contextFrames = Math.round(rate * (realtime ? 0.06 : seconds));
+    this.frames = Math.round(rate * (realtime ? 0.05 : seconds));
+    this.hop = Math.round(rate * (realtime ? 0.04 : hop));
+    this.lookahead = realtime ? Math.round(rate * 0.01) : 0;
     this.overlap = this.frames - this.hop;
     this.delay = Math.round(rate * delay);
     this.capacity = this.delay + this.frames + rate;
     this.emit = emit;
-    this.capture = [new Float32Array(this.frames), new Float32Array(this.frames)];
+    this.capture = [new Float32Array(this.contextFrames), new Float32Array(this.contextFrames)];
     this.dry = [new Float32Array(this.capacity), new Float32Array(this.capacity)];
     this.wet = [new Float32Array(this.capacity), new Float32Array(this.capacity)];
     this.weight = new Float32Array(this.capacity);
@@ -28,8 +31,9 @@ export class StreamEngine {
   accept(sequence, samples) {
     if (samples.length !== this.frames * 2) throw new Error("Invalid processed audio length");
     const start = sequence * this.hop + this.delay;
-    if (start < this.position) {
-      this.fail("The model missed its playback deadline. Increase the buffer or close other GPU applications.");
+    const skipped = Math.max(0, this.position - start);
+    if (skipped > (sequence > 0 ? this.overlap : 0)) {
+      this.fail("The model missed its playback deadline.");
       return;
     }
     // Reject unsolicited/future output rather than allowing ring wrap corruption.
@@ -37,7 +41,7 @@ export class StreamEngine {
       this.fail("Processed audio is outside the playback buffer.");
       return;
     }
-    for (let i = 0; i < this.frames; i++) {
+    for (let i = skipped; i < this.frames; i++) {
       const slot = (start + i) % this.capacity;
       let weight = 1;
       if (sequence > 0 && i < this.overlap) weight = i / this.overlap;
@@ -66,21 +70,22 @@ export class StreamEngine {
         continue;
       }
       const at = this.position;
-      const captureAt = at % this.frames;
+      const captureAt = at % this.contextFrames;
       this.capture[0][captureAt] = left;
       this.capture[1][captureAt] = right;
       const future = (at + this.delay) % this.capacity;
       this.dry[0][future] = left;
       this.dry[1][future] = right;
-      if (at + 1 === this.sequence * this.hop + this.frames) {
-        const samples = new Float32Array(this.frames * 2);
-        for (let j = 0; j < this.frames; j++) {
-          const slot = (at + 1 - this.frames + j) % this.frames;
+      if (at + 1 === this.sequence * this.hop + this.frames + this.lookahead) {
+        const count = this.realtime && this.sequence > 0 ? this.hop : this.contextFrames;
+        const samples = new Float32Array(count * 2);
+        for (let j = 0; j < count; j++) {
+          const slot = ((at + 1 - count + j) % this.contextFrames + this.contextFrames) % this.contextFrames;
           samples[j * 2] = this.capture[0][slot];
           samples[j * 2 + 1] = this.capture[1][slot];
         }
         const sequence = this.sequence++;
-        this.emit({ type: "chunk", sequence, samples });
+        this.emit({ type: "chunk", sequence, samples, realtime: this.realtime });
       }
       const slot = at % this.capacity;
       const weight = this.weight[slot];

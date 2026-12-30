@@ -11,8 +11,6 @@
     <div class="divider"></div>
     <div class="setting"><label for="amount">Vocal removal</label><output id="amount-value" for="amount">100%</output></div>
     <input id="amount" type="range" min="0" max="100" value="100"><div class="range-labels"><span>Original</span><span>Instrumental</span></div>
-    <div class="setting buffer"><label for="delay">Playback buffer</label><select id="delay"><option value="6">6 seconds</option><option value="8" selected>8 seconds</option><option value="10">10 seconds</option><option value="14">14 seconds</option></select></div>
-    <label class="check"><input id="delay-video" type="checkbox" checked><span>Delay video to match audio<small>360p / 10 fps preview · embedded lyrics stay in sync</small></span></label>
     <button id="start" class="primary">Remove vocals in this tab <span>↗</span></button>
     <button id="stop" class="secondary">Restore original audio</button>
     <p id="status" role="status" aria-live="polite">Ready when you are</p>

@@ -16,19 +16,10 @@
   let removeListeners = () => {};
   let preview;
   let startGeneration = 0;
-  let badge;
 
   const send = data => window.postMessage({ source: "local-karaoke-page", channel, ...data }, location.origin);
   function report(text) {
-    send({ type: "status", active, text });
-    if (!badge) {
-      badge = document.createElement("div");
-      badge.style.cssText = "position:fixed;left:20px;bottom:24px;z-index:2147483647;padding:12px 16px;background:#102c2a;color:#d7fff2;font:13px system-ui;border:1px solid #4bddb1;border-radius:12px;max-width:480px;box-shadow:0 4px 30px #0006;cursor:pointer";
-      badge.title = "Click to restore original audio";
-      badge.addEventListener("click", () => stop());
-      document.documentElement.append(badge);
-    }
-    badge.textContent = "♪ Local Karaoke · " + text + (active ? " · click to stop" : "");
+    send({ type: "status", active, text, latency: Math.round((options.delay || 0) * 1000) });
   }
 
   class DelayedVideo {
@@ -38,40 +29,44 @@
       this.frames = [];
       this.disposed = false;
       this.canvas = document.createElement("canvas");
-      this.canvas.width = 640;
-      this.canvas.height = Math.round(640 * (media.videoHeight || 360) / (media.videoWidth || 640));
-      // Cap portrait videos too, keeping each captured frame below ~1 MB.
-      if (this.canvas.height > 360) {
-        this.canvas.width = Math.round(360 * this.canvas.width / this.canvas.height);
-        this.canvas.height = 360;
-      }
-      this.canvas.style.cssText = "position:fixed;pointer-events:none;z-index:30;background:black;object-fit:contain";
-      (document.fullscreenElement || document.documentElement).append(this.canvas);
+      this.canvas.dataset.localKaraokeVideo = "true";
+      const ratio = (media.videoHeight || 720) / (media.videoWidth || 1280);
+      this.maxFrames = Math.ceil((delay + 0.15) * 60) + 3;
+      const budgetWidth = Math.sqrt(96 * 1024 * 1024 / (this.maxFrames * 4 * ratio));
+      this.canvas.width = Math.max(2, Math.floor(Math.min(media.videoWidth || 1280, 1920, budgetWidth)));
+      this.canvas.height = Math.max(2, Math.floor(this.canvas.width * ratio));
+      this.canvas.style.cssText = "position:absolute;pointer-events:none;z-index:1;object-fit:contain;opacity:0";
+      // Stay in the video's own container, below YouTube's caption and control
+      // layers. A document-level canvas would cover subtitle/settings buttons.
+      this.parent = media.parentElement;
+      this.oldPosition = this.parent.style.position;
+      this.positionChanged = getComputedStyle(this.parent).position === "static";
+      if (this.positionChanged) this.parent.style.position = "relative";
+      this.parent.append(this.canvas);
       this.draw = this.canvas.getContext("2d", { alpha: false });
-      this.draw.fillStyle = "#a7ddc7";
-      this.draw.font = "16px system-ui";
-      this.draw.fillText("Buffering local karaoke…", 25, this.canvas.height / 2);
-      this.timer = setInterval(() => this.tick(), 100);
-      this.onFullscreen = () => (document.fullscreenElement || document.documentElement).append(this.canvas);
-      document.addEventListener("fullscreenchange", this.onFullscreen);
+      // Display the current picture immediately. Never replace it with a black
+      // buffering screen, even during a seek or automatic latency adjustment.
+      try {
+        if (media.readyState >= 2 && media.videoWidth) {
+          this.draw.drawImage(media, 0, 0, this.canvas.width, this.canvas.height);
+          this.canvas.style.opacity = "1";
+        }
+      } catch { /* The original picture remains visible until a frame is ready. */ }
+      this.capture = this.capture.bind(this);
+      this.render = this.render.bind(this);
+      this.scheduleCapture();
+      this.animation = requestAnimationFrame(this.render);
     }
 
-    async tick() {
+    scheduleCapture() {
       if (this.disposed) return;
-      const rect = this.media.getBoundingClientRect();
-      Object.assign(this.canvas.style, { left: rect.left + "px", top: rect.top + "px",
-        width: rect.width + "px", height: rect.height + "px" });
-      const now = performance.now();
-      let due;
-      while (this.frames.length && this.frames[0].at <= now - this.delay) {
-        if (due) due.image.close();
-        due = this.frames.shift();
-      }
-      if (due) {
-        this.draw.drawImage(due.image, 0, 0);
-        due.image.close();
-      }
-      if (this.pending || this.media.paused || this.media.readyState < 2) return;
+      if (this.media.requestVideoFrameCallback) this.callback = this.media.requestVideoFrameCallback(this.capture);
+      else this.fallback = requestAnimationFrame(this.capture);
+    }
+
+    async capture(now) {
+      this.scheduleCapture();
+      if (this.disposed || this.pending || this.media.paused || this.media.readyState < 2 || !this.media.videoWidth) return;
       this.pending = true;
       try {
         const image = await createImageBitmap(this.media, { resizeWidth: this.canvas.width,
@@ -79,7 +74,7 @@
         if (this.disposed) image.close();
         else {
           this.frames.push({ at: now, image });
-          while (this.frames.length > Math.ceil(this.delay / 100) + 5) this.frames.shift().image.close();
+          while (this.frames.length > this.maxFrames) this.frames.shift().image.close();
         }
       } catch {
         if (!this.disposed) report("Video delay unavailable for this player; audio processing continues");
@@ -87,13 +82,35 @@
       } finally { this.pending = false; }
     }
 
+    render(now) {
+      if (this.disposed) return;
+      const rect = this.media.getBoundingClientRect();
+      const parent = this.parent.getBoundingClientRect();
+      Object.assign(this.canvas.style, { left: rect.left - parent.left + this.parent.scrollLeft + "px", top: rect.top - parent.top + this.parent.scrollTop + "px",
+        width: rect.width + "px", height: rect.height + "px" });
+      let due;
+      while (this.frames.length && this.frames[0].at <= now - this.delay) {
+        if (due) due.image.close();
+        due = this.frames.shift();
+      }
+      if (due) {
+        this.draw.drawImage(due.image, 0, 0);
+        this.canvas.style.opacity = "1";
+        this.canvas.dataset.presentedFrames = String((Number(this.canvas.dataset.presentedFrames) || 0) + 1);
+        due.image.close();
+      }
+      this.animation = requestAnimationFrame(this.render);
+    }
+
     dispose() {
       this.disposed = true;
-      clearInterval(this.timer);
-      document.removeEventListener("fullscreenchange", this.onFullscreen);
+      if (this.callback !== undefined) this.media.cancelVideoFrameCallback(this.callback);
+      cancelAnimationFrame(this.fallback);
+      cancelAnimationFrame(this.animation);
       for (const frame of this.frames) frame.image.close();
       this.frames = [];
       this.canvas.remove();
+      if (this.positionChanged) this.parent.style.position = this.oldPosition;
     }
   }
 
@@ -101,11 +118,21 @@
     epoch++;
     preview?.dispose();
     preview = undefined;
-    node?.port.postMessage({ type: "reset", epoch, active: running, amount: options.amount });
+    node?.port.postMessage({ type: "reset", epoch, active: running, amount: options.amount,
+      delay: options.delay, realtime: options.realtime });
     send({ type: "reset", epoch });
-    if (running && options.delayVideo && video instanceof HTMLVideoElement) {
+    if (running && video instanceof HTMLVideoElement && video.videoWidth) {
       preview = new DelayedVideo(video, options.delay);
     }
+  }
+
+  function increaseHeadroom(message) {
+    send({ type: "timing", reason: message, latency: Math.round(options.delay * 1000) });
+    if (active && options.realtime && options.delay < 0.5) {
+      options.delay = Math.min(0.5, Math.round((options.delay + 0.05) * 1000) / 1000);
+      reset(!video.paused);
+      report(`Automatically adjusting audio timing · ${Math.round(options.delay * 1000)} ms`);
+    } else stop(message + " Original audio restored.");
   }
 
   function stop(message = "Original audio restored") {
@@ -130,14 +157,14 @@
     if (active || node) stop();
     const generation = ++startGeneration;
     options = {
-      delay: Math.max(6, Math.min(14, Number(data.options?.delay) || 8)),
+      delay: Math.max(0.1, Math.min(0.5, Number(data.options?.delay) || 0.1)),
       amount: Math.max(0, Math.min(1, Number(data.options?.amount ?? 1))),
-      delayVideo: Boolean(data.options?.delayVideo),
+      realtime: true,
     };
     const candidates = [...document.querySelectorAll("video,audio")].filter(el => el.readyState >= 1);
     video = candidates.find(el => !el.paused && el.getBoundingClientRect().width > 0) || candidates.find(el => !el.paused) || candidates[0];
     if (!video) throw new Error("Start a video first, then enable Local Karaoke.");
-    if (!context) context = new AudioContext({ sampleRate: 44100, latencyHint: "playback" });
+    if (!context) context = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
     if (context.sampleRate !== 44100) throw new Error("This browser could not create a 44.1 kHz audio context.");
     await context.resume();
     if (!moduleLoaded) {
@@ -154,7 +181,7 @@
     }
     const next = new AudioWorkletNode(context, "local-karaoke", {
       numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
-      channelCount: 2, channelCountMode: "explicit", processorOptions: { delay: options.delay },
+      channelCount: 2, channelCountMode: "explicit", processorOptions: { delay: options.delay, realtime: true },
     });
     next.connect(context.destination);
     source.disconnect();
@@ -166,7 +193,7 @@
     };
     node.port.onmessage = ({ data: event }) => {
       if (event.epoch !== epoch || !active) return;
-      if (event.type === "error") stop(event.message + " Original audio restored.");
+      if (event.type === "error") increaseHeadroom(event.message);
       else send(event);
     };
     active = true;
@@ -205,6 +232,7 @@
       start(data).catch(error => stop(error.message));
     } else if (data.channel === channel) {
       if (data.type === "stop") stop();
+      else if (data.type === "overload" && active) increaseHeadroom(data.message);
       else if (data.type === "error" && active) stop(data.message + " Original audio restored.");
       else if (data.type === "result" && active && data.epoch === epoch) {
         node?.port.postMessage(data, [data.samples.buffer]);

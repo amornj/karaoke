@@ -7,39 +7,60 @@
   let currentEpoch = -1;
   let inFlight = false;
   let lastInference = 0;
+  let lastStatusAt = 0;
+  let latency = 0;
+  let streamId = crypto.randomUUID();
+  let queue = [];
   const post = message => window.postMessage({ source: "local-karaoke-extension", channel, ...message }, location.origin);
   const status = (text, running = active) => chrome.runtime.sendMessage({
-    type: "page-status", active: running, text, inference: lastInference,
+    type: "page-status", active: running, text, inference: lastInference, latency,
   }).catch(() => {});
 
-  window.addEventListener("message", async ({ source, data }) => {
+  async function pump() {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      while (queue.length) {
+        const data = queue.shift();
+        if (!active || data.epoch !== currentEpoch) continue;
+        try {
+          const { pcmPacket, toBase64, fromBase64, readPacket } = await codec;
+          const packet = pcmPacket(data.sequence, data.samples, data.realtime);
+          const result = await chrome.runtime.sendMessage({ type: "separate", audio: toBase64(packet), streamId });
+          if (!active || data.epoch !== currentEpoch) continue;
+          if (!result.ok) throw new Error(result.error);
+          lastInference = result.inference;
+          post({ type: "result", epoch: data.epoch, sequence: data.sequence,
+            samples: readPacket(fromBase64(result.audio), data.sequence, data.realtime) });
+          if (performance.now() - lastStatusAt > 750) {
+            status(`Removing vocals · ${Math.round(lastInference)} ms inference · automatic sync`);
+            lastStatusAt = performance.now();
+          }
+        } catch (error) {
+          if (active && data.epoch === currentEpoch) post({ type: "error", message: error.message });
+        }
+      }
+    } finally { inFlight = false; }
+  }
+
+  window.addEventListener("message", ({ source, data }) => {
     if (source !== window || data?.source !== "local-karaoke-page" || data.channel !== channel) return;
     if (data.type === "status") {
       active = Boolean(data.active);
+      latency = data.latency || latency;
       status(data.text);
     } else if (data.type === "reset") {
       currentEpoch = data.epoch;
-      // A seek can happen while the previous GPU call is still running. The
-      // next window is captured after four seconds, normally enough to drain it.
+      streamId = crypto.randomUUID();
+      queue = [];
     } else if (data.type === "chunk" && active && data.epoch === currentEpoch) {
-      if (inFlight) {
-        post({ type: "error", message: "The local model is behind playback. Close GPU applications and try again." });
-        return;
+      if (queue.length >= 8) {
+        queue = [];
+        post({ type: "overload", message: "The local model is behind playback." });
+      } else {
+        queue.push(data);
+        pump();
       }
-      inFlight = true;
-      try {
-        const { pcmPacket, toBase64, fromBase64, readPacket } = await codec;
-        const packet = pcmPacket(data.sequence, data.samples);
-        const result = await chrome.runtime.sendMessage({ type: "separate", audio: toBase64(packet) });
-        if (!active || data.epoch !== currentEpoch) return;
-        if (!result.ok) throw new Error(result.error);
-        lastInference = result.inference;
-        post({ type: "result", epoch: data.epoch, sequence: data.sequence,
-          samples: readPacket(fromBase64(result.audio), data.sequence) });
-        status(`Removing vocals · ${Math.round(lastInference)} ms per window`);
-      } catch (error) {
-        if (active && data.epoch === currentEpoch) post({ type: "error", message: error.message });
-      } finally { inFlight = false; }
     }
   });
 

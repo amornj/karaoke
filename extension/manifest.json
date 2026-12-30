@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Local Karaoke",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local GPU vocal removal for browser audio, with optional delayed video for tab mirroring.",
   "minimum_chrome_version": "116",
   "permissions": ["activeTab", "scripting", "storage"],

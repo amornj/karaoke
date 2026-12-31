@@ -116,7 +116,7 @@ $("stop").onclick = async () => {
 async function poll() {
   try {
     const result = await send("status");
-    running = result.active;
+    running = result.enabled ?? result.active;
     $("start").disabled = running || !available || result.text.startsWith("Preparing");
     if (running) $("connection").textContent = "Connected";
     if (result.text !== previous) { previous = result.text; status(result.text); }

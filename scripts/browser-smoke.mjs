@@ -48,7 +48,7 @@ try {
 
   media.on("pageerror", error => errors.push(error.message));
   media.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-  await media.route("**/demo", route => route.fulfill({ contentType: "text/html",
+  await media.route("https://www.youtube.com/demo*", route => route.fulfill({ contentType: "text/html",
     headers: { "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-src 'self' https:; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'" }, body: '<input id="file" type="file"><video id="media" controls style="width:800px"></video><script>document.querySelector("#file").onchange=e=>document.querySelector("#media").src=URL.createObjectURL(e.target.files[0])</script>' }));
 
   await media.goto("https://www.youtube.com/demo");
@@ -164,29 +164,109 @@ try {
     if (!state.active && !state.text.includes("Preparing")) throw Error(state.text);
   }
   assert.ok(passed, "No WebGPU processing results");
+  await media.locator("#subtitle-toggle").click({ timeout: 4000 });
+  assert.equal(await media.locator("#subtitle-toggle").innerText(), "Subtitles on");
+  const mediaTabId = await popup.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
+    return tab.id;
+  });
+  const state = () => popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "status", tabId }), mediaTabId);
+  const waitForAudio = async (afterEpoch = -1) => {
+    await popup.waitForFunction(async ({ tabId, afterEpoch }) => {
+      const result = await chrome.runtime.sendMessage({ type: "status", tabId });
+      return result.enabled && result.active && result.epoch > afterEpoch && result.frames >= 10 && result.inference > 0;
+    }, { tabId: mediaTabId, afterEpoch }, { timeout: 25000 });
+  };
+  const initialFrame = await media.locator("iframe").elementHandle();
+  await initialFrame.evaluate(element => { element.dataset.modelCheck = "warm"; });
+  let before = await state();
+  await media.evaluate(() => {
+    document.dispatchEvent(new Event("yt-navigate-start"));
+    history.pushState({}, "", "/demo?track=second");
+    document.getElementById("media").pause();
+  });
+  await media.locator("#file").setInputFiles({ name: "second-noise.wav", mimeType: "audio/wav", buffer: wav });
+  await media.locator("#media").evaluate(element => element.play());
+  await media.evaluate(() => document.dispatchEvent(new Event("yt-navigate-finish")));
+  await waitForAudio(before.epoch);
+  assert.equal(await initialFrame.evaluate(element => element.isConnected), true, "SPA navigation must reuse the warm model");
+  assert.equal(await media.locator("iframe").count(), 1);
+  console.log("Same-player track change continued automatically");
+
+  before = await state();
+  await media.evaluate(() => {
+    const old = document.getElementById("media");
+    old.pause();
+    const replacement = document.createElement("video");
+    replacement.id = "media";
+    replacement.controls = true;
+    replacement.style.width = "800px";
+    replacement.src = old.src;
+    old.replaceWith(replacement);
+    replacement.play().catch(() => {});
+    document.querySelector("#file").onchange = event => {
+      replacement.src = URL.createObjectURL(event.target.files[0]);
+    };
+  });
+  await waitForAudio(before.epoch);
+  assert.equal(await initialFrame.evaluate(element => element.isConnected), true, "Replacing the player must keep the same model");
+  assert.equal(await media.locator("iframe").count(), 1);
+  console.log("Replaced media element continued automatically");
+
+  await media.goto("https://www.youtube.com/demo?track=reloaded");
+  await media.locator("#file").setInputFiles({ name: "reload-noise.wav", mimeType: "audio/wav", buffer: wav });
+  await media.locator("#media").evaluate(element => element.play());
+  await waitForAudio();
+  assert.equal(await media.locator("iframe").getAttribute("data-model-check"), null);
+  const current = await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "current", tabId }), mediaTabId);
+  assert.equal(current.options.amount, 1);
+  assert.equal(current.options.pitch, 2);
+  console.log("Full document navigation resumed with the same tab settings");
+
+  const other = await context.newPage();
+  await other.route("https://www.youtube.com/**", route => route.fulfill({ contentType: "text/html", body: "<p>Another tab</p>" }));
+  await other.goto("https://www.youtube.com/demo?other=1");
+  const otherState = await popup.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo?other=1" });
+    return chrome.runtime.sendMessage({ type: "status", tabId: tab.id });
+  });
+  assert.equal(otherState.enabled, false);
+  await other.close();
+  await media.bringToFront();
+  console.log("Other tabs remain disabled");
   assert.equal(await media.locator("canvas[data-local-karaoke-video]").count(),0);
   console.log("Testing restore and controls");
   await media.locator("#media").evaluate(el=>el.pause());
   await media.locator("#media").evaluate(el=>{ el.play().catch(()=>{}); });
-  await media.locator("#subtitle-toggle").click({timeout:4000});
-  assert.equal(await media.locator("#subtitle-toggle").innerText(),"Subtitles on");
   assert.deepEqual(errors, []);
-  await popup.evaluate(async () => {
-    const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
-    return chrome.runtime.sendMessage({ type:"stop", tabId:tab.id });
-  });
+  await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "stop", tabId }), mediaTabId);
   await media.locator("iframe").waitFor({state:"detached",timeout:5000});
   console.log("Restore and controls passed");
+  await media.evaluate(() => {
+    document.dispatchEvent(new Event("yt-navigate-start"));
+    document.dispatchEvent(new Event("yt-navigate-finish"));
+  });
+  await media.reload();
+  await media.locator("#file").setInputFiles({ name: "stopped-noise.wav", mimeType: "audio/wav", buffer: wav });
+  await media.locator("#media").evaluate(element => element.play());
+  assert.equal((await state()).enabled, false);
+  assert.equal(await media.locator("iframe").count(), 0);
+  console.log("Explicit Stop survives the next navigation");
   await popup.locator("#start").waitFor({state:"visible"});
   await popup.waitForFunction(() => !document.querySelector("#start").disabled);
   await popup.locator("#start").click();
+  await media.locator("iframe").waitFor({ state: "attached", timeout: 5000 });
+  await popup.locator("#stop").click();
+  await media.locator("iframe").waitFor({ state: "detached", timeout: 5000 });
+  assert.equal((await state()).enabled, false);
+  await popup.waitForFunction(() => !document.querySelector("#start").disabled);
+  await popup.locator("#start").click();
   await media.bringToFront();
-  await popup.waitForFunction(async () => {
-    const [tab] = await chrome.tabs.query({ url:"https://www.youtube.com/demo" });
-    const result = await chrome.runtime.sendMessage({type:"status", tabId:tab.id});
+  await popup.waitForFunction(async tabId => {
+    const result = await chrome.runtime.sendMessage({type:"status", tabId});
     return result.active && result.frames >= 10 && result.inference > 0;
-  }, undefined, {timeout:15000});
+  }, mediaTabId, {timeout:15000});
   await popup.locator("#stop").click();
   await media.locator("iframe").waitFor({state:"detached",timeout:5000});
-  console.log("Re-enable passed");
+  console.log("Stop during startup and re-enable passed");
 } finally { await context.close(); }

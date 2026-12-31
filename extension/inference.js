@@ -28,17 +28,20 @@ async function initialize(port) {
   const delay = bufferFor(Math.max(...timings));
   if (!ort.env.webgpu.device) throw new Error("WebGPU device initialization failed.");
   ort.env.webgpu.device.lost.then(() => port.postMessage({ type: "error", message: "WebGPU device lost. Restart processing." }));
-  let audioPort, busy = false, pending, inference = 0, failed = false;
+  let audioPort, activeEpoch, busy = false, pending, inference = 0, failed = false;
   async function run(data) {
     if (failed) return;
     if (busy) { pending = data; return; }
     busy = true;
+    const destination = audioPort;
     try {
       const t = performance.now();
       const samples = await separate(ort, session, data.samples);
       inference = performance.now() - t;
       if (!samples.every(Number.isFinite)) throw new Error("Invalid vocal estimate");
-      audioPort.postMessage({ type: "result", sequence: data.sequence, epoch: data.epoch, samples }, [samples.buffer]);
+      if (destination === audioPort && data.epoch === activeEpoch) {
+        destination.postMessage({ type: "result", sequence: data.sequence, epoch: data.epoch, samples }, [samples.buffer]);
+      }
     } catch (e) { failed = true; port.postMessage({ type: "error", message: e.message }); }
     finally {
       busy = false;
@@ -51,14 +54,21 @@ async function initialize(port) {
   }
   port.onmessage = event => {
     if (event.data.type === "attach") {
+      audioPort?.close();
+      pending = undefined;
       audioPort = event.ports[0];
+      const currentPort = audioPort;
       audioPort.onmessage = ({data}) => {
+        if (currentPort !== audioPort || data.epoch !== activeEpoch) return;
         if (data.type === "stats") port.postMessage({ ...data, inference });
         else run(data);
       };
     } else {
-      if (event.data.type === "reset") pending = undefined;
-      audioPort.postMessage(event.data);
+      if (event.data.type === "reset" || event.data.type === "pause") {
+        activeEpoch = event.data.epoch;
+        pending = undefined;
+      }
+      audioPort?.postMessage(event.data);
     }
   };
   port.postMessage({ type: "ready", delay, name: adapter.info?.description || adapter.info?.architecture || "WebGPU" });

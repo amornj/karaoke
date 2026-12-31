@@ -6,14 +6,14 @@ A Chrome extension for local AI vocal removal, pitch shifting and practice on Yo
 
 1. Get this repository using Git or the GitHub **Code → Download ZIP** menu and extract it. Use the complete **extension** folder, including the ONNX and WASM files.
 2. Use desktop Chrome 132+ with graphics acceleration enabled. Open `chrome://extensions`, enable **Developer mode**, then choose **Load unpacked** and select **extension**. If already using that folder, click **Reload** on Local Karaoke. Refresh existing YouTube tabs once.
-3. Play a video on www.youtube.com. Click the extension, wait for **Connected**, then **Remove vocals in this tab**. Original audio plays during model startup. The ON badge indicates processing has started. Use **Restore original audio** to bypass it. The extension stores settings locally.
+3. Play a video on www.youtube.com. Click the extension, wait for **Connected**, then **Remove vocals in this tab**. Original audio plays during model startup. The ON badge indicates that vocal removal is enabled for this tab, including while waiting for the next video. Use **Restore original audio** to stop it. The extension stores settings locally.
 4. Version 0.2 users can close the legacy server terminal. The old Python helpers in this repository are only for legacy testing or model export.
 
 The slider sets the proportion of the AI vocal estimate removed from the original stereo mix. Select 100% for karaoke. The AI estimates both channels, including off-center voices. The only way to deliberately mix the original back in during processing is to reduce the slider.
 
 ## Controls
 
-Enable processing before using live controls. Change the key by ±12 semitones with cent precision and toggle formant compensation. Use YouTube's player for playback controls. Enable processing again on a new video. Sound modes combine eight EQ bands, low/high cuts, room and hall reverbs, chorus and output level. An automatic compressor limits peaks. **Save for this song** remembers the sound settings locally under the YouTube video ID. **Reset settings** clears the saved preset.
+Enable processing before using live controls. Change the key by ±12 semitones with cent precision and toggle formant compensation. Use YouTube's player for playback controls. Vocal removal and the current sound settings continue across videos in the same tab until you press **Restore original audio**, close the tab, or navigate away from YouTube. The model stays loaded during YouTube's internal navigation and reconnects if the player element changes. A full page load or refresh automatically prepares the model again, which takes a few seconds. Other tabs start disabled. Sound modes combine eight EQ bands, low/high cuts, room and hall reverbs, chorus and output level. An automatic compressor limits peaks. **Save for this song** remembers the sound settings locally under the YouTube video ID. **Reset settings** clears the saved preset.
 
 To mirror to a TV, choose **Cast tab** from Chrome's Cast sources. Keep tab mirroring active. YouTube's own Cast button may send the original stream to the receiver. The extension leaves video, captions and controls with the native player. Audio follows video by the processing delay. Pitch processing, output devices and Cast may add latency.
 
@@ -38,7 +38,7 @@ $env:VIDEO_TEST = '1'
 npm run test:browser
 ```
 
-The browser smoke test loads a separate test profile and intercepts a simulated player URL locally. It uses a noise file and a moving test pattern, checks actual WebGPU calls, late frames, pitch and audio effects, subtitle control access, pause/resume, stop and re-enable. The test build grants the fixture host permission so Playwright can stand in for a toolbar click. It exercises a simulated player, with hardware TV mirroring and real song separation requiring separate listening tests.
+The browser smoke test loads a separate test profile and intercepts a simulated player URL locally. It uses a noise file and a moving test pattern, checks actual WebGPU calls, late frames, pitch and audio effects, subtitle control access, pause/resume, stop and re-enable. Navigation checks cover a reused media element, a replaced element, a full document load, separate tabs, settings persistence and stopping during startup. The test build grants the fixture host permission so Playwright can stand in for a toolbar click. The shipped extension retains the same-origin access granted by Chrome's activeTab permission after the initial toolbar invocation. It exercises a simulated player, with hardware TV mirroring and real song separation requiring separate listening tests.
 
 To re-export the model on a development machine with the cached HTDemucs checkpoint, use Python 3.12 with the Demucs/Torch dependencies in requirements.txt and install onnx, onnxsim and onnxruntime. Run `python scripts/export-model.py`. The export retains the time and spectral branches and stores large kernels as float16. The extension supplies its own STFT/iSTFT. See THIRD_PARTY.md for attribution.
 

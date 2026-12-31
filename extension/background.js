@@ -1,38 +1,97 @@
 const allowed = url => url?.startsWith("https://www.youtube.com/");
+const commands = new Map();
+const stateKey = tabId => `tab:${tabId}`;
+const controlKey = tabId => `enabled:${tabId}`;
 
+// Order navigation, start, adjustment and stop for each tab. A navigation
+// already in progress cannot re-enable a tab after the user presses Stop.
+function inTab(tabId, action) {
+  const task = (commands.get(tabId) || Promise.resolve()).catch(() => {}).then(action);
+  commands.set(tabId, task);
+  task.finally(() => { if (commands.get(tabId) === task) commands.delete(tabId); }).catch(() => {});
+  return task;
+}
+
+async function controlFor(tabId) {
+  const key = controlKey(tabId);
+  return (await chrome.storage.session.get(key))[key];
+}
+
+async function setState(tabId, state, enabled) {
+  await chrome.storage.session.set({ [stateKey(tabId)]: state });
+  await chrome.action.setBadgeText({ tabId, text: enabled ? "ON" : "" });
+  await chrome.action.setBadgeBackgroundColor({ tabId, color: "#0a8476" });
+}
+
+async function configureTab(tabId, control) {
+  const tab = await chrome.tabs.get(tabId);
+  if (!allowed(tab.url)) throw new Error("Open a YouTube video first.");
+  const [injected] = await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+  control = { ...control, documentId: injected.documentId };
+  await chrome.storage.session.set({ [controlKey(tabId)]: control });
+  return chrome.tabs.sendMessage(tabId, {
+    type: "configure", activation: control.activation, options: control.options,
+    worklet: chrome.runtime.getURL("audio-worklet.js"),
+  }, { documentId: injected.documentId });
+}
 
 async function handle(message, sender) {
   if (sender.id !== chrome.runtime.id) throw new Error("Invalid sender");
   const popup = sender.url === chrome.runtime.getURL("popup.html");
   if (message.type === "start" && popup) {
-    const tab = await chrome.tabs.get(message.tabId);
-    if (!allowed(tab.url)) throw new Error("Open a YouTube video first.");
-    await chrome.storage.session.set({ [`tab:${tab.id}`]: { active: false, text: "Preparing Chrome WebGPU…" } });
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-    return chrome.tabs.sendMessage(tab.id, { type: "configure", options: message.options,
-      worklet: chrome.runtime.getURL("audio-worklet.js") });
+    return inTab(message.tabId, async () => {
+      const tab = await chrome.tabs.get(message.tabId);
+      if (!allowed(tab.url)) throw new Error("Open a YouTube video first.");
+      const control = { activation: crypto.randomUUID(), options: message.options };
+      await chrome.storage.session.set({ [controlKey(tab.id)]: control });
+      await setState(tab.id, { active: false, text: "Preparing Chrome WebGPU…" }, true);
+      try {
+        return await configureTab(tab.id, control);
+      } catch (error) {
+        await setState(tab.id, { active: false, text: error.message }, true);
+        throw error;
+      }
+    });
   }
-  if (popup && ["adjust", "transport", "current"].includes(message.type)) {
-    return chrome.tabs.sendMessage(message.tabId, message);
+  if (message.type === "stop" && popup) {
+    return inTab(message.tabId, async () => {
+      await chrome.storage.session.remove(controlKey(message.tabId));
+      await chrome.tabs.sendMessage(message.tabId, { type: "stop" }).catch(() => {});
+      await setState(message.tabId, { active: false, text: "Original audio restored" }, false);
+      return { active: false, enabled: false };
+    });
   }
-  if (message.type === "stop" && popup) return chrome.tabs.sendMessage(message.tabId, { type: "stop" });
+  if (message.type === "adjust" && popup) {
+    return inTab(message.tabId, async () => {
+      const control = await controlFor(message.tabId);
+      if (!control) throw new Error("Enable processing first");
+      await chrome.storage.session.set({ [controlKey(message.tabId)]: { ...control, options: message.options } });
+      return chrome.tabs.sendMessage(message.tabId, message).catch(() => ({ active: false, enabled: true }));
+    });
+  }
+  if (message.type === "current" && popup) {
+    return { options: (await controlFor(message.tabId))?.options };
+  }
+  if (message.type === "transport" && popup) return chrome.tabs.sendMessage(message.tabId, message);
   if (message.type === "status" && popup) {
-    const key = `tab:${message.tabId}`;
-    const current = (await chrome.storage.session.get(key))[key];
-    return current || { active: false, text: "Ready when you are" };
+    const key = stateKey(message.tabId);
+    const [states, control] = await Promise.all([chrome.storage.session.get(key), controlFor(message.tabId)]);
+    return { ...(states[key] || { active: false, text: "Ready when you are" }), enabled: Boolean(control) };
   }
   if (message.type === "page-status" && sender.tab && allowed(sender.tab.url)) {
-    await chrome.storage.session.set({ [`tab:${sender.tab.id}`]: {
-      active: Boolean(message.active), text: String(message.text).slice(0, 240),
-      inference: message.inference || 0,
-      missed: message.missed, frames: message.frames,
-      latency: message.latency || 0,
-    } });
-    await chrome.action.setBadgeText({ tabId: sender.tab.id, text: message.active ? "ON" : "" });
-    await chrome.action.setBadgeBackgroundColor({ tabId: sender.tab.id, color: "#0a8476" });
-    return {};
+    return inTab(sender.tab.id, async () => {
+      const control = await controlFor(sender.tab.id);
+      if (!control || control.activation !== message.activation || control.documentId !== sender.documentId) return {};
+      await setState(sender.tab.id, {
+        active: Boolean(message.active), text: String(message.text).slice(0, 240),
+        epoch: message.epoch,
+        inference: message.inference || 0, missed: message.missed, frames: message.frames,
+        latency: message.latency || 0,
+      }, true);
+      return {};
+    });
   }
-  throw new Error(`Unsupported request: ${message.type} from ${sender.url || sender.origin || "unknown context"}`);
+  throw new Error("Unsupported request");
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -41,10 +100,26 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 
-chrome.tabs.onRemoved.addListener(tabId => chrome.storage.session.remove(`tab:${tabId}`));
-chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.status === "loading") {
-    chrome.storage.session.remove(`tab:${tabId}`);
-    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
-  }
+chrome.tabs.onRemoved.addListener(tabId => {
+  inTab(tabId, () => chrome.storage.session.remove([stateKey(tabId), controlKey(tabId)])).catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.status !== "loading" && change.status !== "complete") return;
+  inTab(tabId, async () => {
+    const control = await controlFor(tabId);
+    if (!control) return;
+    if (!allowed(tab.url)) {
+      await chrome.storage.session.remove([stateKey(tabId), controlKey(tabId)]);
+      await chrome.action.setBadgeText({ tabId, text: "" });
+      return;
+    }
+    if (change.status === "loading") {
+      await chrome.storage.session.set({ [controlKey(tabId)]: { ...control, documentId: null } });
+      await setState(tabId, { active: false, text: "Enabled · waiting for the next video" }, true);
+    } else {
+      try { await configureTab(tabId, control); }
+      catch (error) { await setState(tabId, { active: false, text: error.message }, true); }
+    }
+  }).catch(() => {});
 });

@@ -20,7 +20,7 @@ button:disabled { opacity:.6 }
 .primary:hover { background:#d4fc98 }
 .row { margin:10px 0 }
 .row button { white-space:nowrap; flex:1; font-size:12px }
-#status, #loop { color:#b4c6b1; font-size:12px; overflow-wrap:anywhere }
+#status { color:#b4c6b1; font-size:12px; overflow-wrap:anywhere }
 #status.error { color:#ffae96 }
 details { border-top:1px solid #2c3930; padding:10px 0 }
 summary { cursor:pointer; color:#d3dfcf }

@@ -14,19 +14,6 @@
     <button class="primary" id="start">Remove vocals in this tab</button>
     <button class="secondary" id="stop">Restore original audio</button>
     <p id="status" role="status">Ready when you are</p>
-    <section aria-label="Playback">
-      <div class="row">
-        <button data-action="previous" title="Previous video">|◀</button>
-        <button data-action="back">−5s</button>
-        <button data-action="toggle">Play / pause</button>
-        <button data-action="forward">+5s</button>
-        <button data-action="next" title="Next video">▶|</button>
-      </div>
-      <div class="row">
-        <button data-action="a">Set A</button><button data-action="b">Set B</button><button data-action="clear">Clear loop</button>
-      </div>
-      <p id="loop" role="status"></p>
-    </section>
     <div class="setting"><label for="pitch">Key · semitones</label><output id="pitch-value">0</output></div>
     <div class="row"><button id="down">−1</button><input id="pitch" type="range" min="-12" max="12" step="0.01" value="0"><button id="up">+1</button></div>
     <label><input id="formants" type="checkbox" checked> Preserve formants</label>

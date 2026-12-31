@@ -13,7 +13,7 @@ The slider sets the proportion of the AI vocal estimate removed from the origina
 
 ## Controls
 
-Enable processing before using live controls. Change the key by ±12 semitones with cent precision, toggle formant compensation, set an A–B loop, seek five seconds or play/pause. Next and previous depend on the player's available controls. Enable processing again on a new video. Sound modes combine eight EQ bands, low/high cuts, room and hall reverbs, chorus and output level. An automatic compressor limits peaks. **Save for this song** remembers the sound settings locally under the YouTube video ID. **Reset settings** clears the saved preset.
+Enable processing before using live controls. Change the key by ±12 semitones with cent precision and toggle formant compensation. Use YouTube's player for playback controls. Enable processing again on a new video. Sound modes combine eight EQ bands, low/high cuts, room and hall reverbs, chorus and output level. An automatic compressor limits peaks. **Save for this song** remembers the sound settings locally under the YouTube video ID. **Reset settings** clears the saved preset.
 
 To mirror to a TV, choose **Cast tab** from Chrome's Cast sources. Keep tab mirroring active. YouTube's own Cast button may send the original stream to the receiver. The extension leaves video, captions and controls with the native player. Audio follows video by the processing delay. Pitch processing, output devices and Cast may add latency.
 

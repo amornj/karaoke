@@ -92,19 +92,13 @@ $("mode").onchange = () => {
 };
 $("save").onclick = async () => {
   await chrome.storage.local.set({ [key]: options });
-  $("loop").textContent = song ? "Saved for this video" : "Saved as defaults";
+  status(song ? "Saved for this video" : "Saved as defaults");
 };
 $("reset").onclick = async () => {
   options = structuredClone(defaults);
   await chrome.storage.local.remove(key);
   refresh();
   change();
-};
-for (const button of document.querySelectorAll("[data-action]")) button.onclick = async () => {
-  try {
-    const result = await send("transport", { action: button.dataset.action });
-    if (result.note) $("loop").textContent = result.note;
-  } catch (error) { $("loop").textContent = error.message; }
 };
 $("start").onclick = async () => {
   $("start").disabled = true;

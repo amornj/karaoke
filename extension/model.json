@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "name": "Mel-Band RoFormer",
+  "version": "KimberleyJSN, short-context ONNX fp16 storage",
+  "sampleRate": 44100,
+  "frames": 70,
+  "length": 30429,
+  "bytes": 463055274,
+  "sha256": "e36123a359870cbaa54f419de015059bc6490a51f24091e9b38ca41985d5e13a",
+  "checkpointSha256": "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e",
+  "source": "https://huggingface.co/KimberleyJSN/melbandroformer",
+  "license": "MIT",
+  "parts": [
+    {
+      "file": "vocal-model-00.bin",
+      "bytes": 83886080,
+      "sha256": "99736554edef326339d179a77cdc5aa9e9cec1f7ee2932e6b4a2e39ffe3f768e"
+    },
+    {
+      "file": "vocal-model-01.bin",
+      "bytes": 83886080,
+      "sha256": "96f140566fb747aea7709ebd4d71f1f4ba82ba50dc06a5da8cb82910804444bd"
+    },
+    {
+      "file": "vocal-model-02.bin",
+      "bytes": 83886080,
+      "sha256": "c9d0fc24a54022f6ce29ce2dc89ea4f80c6a34a2c58bffa532e2974e985dc64e"
+    },
+    {
+      "file": "vocal-model-03.bin",
+      "bytes": 83886080,
+      "sha256": "5141e1811170805a76c8eed0b72d51ed1f5098f3b3062dcb190b523ffc3ca9e2"
+    },
+    {
+      "file": "vocal-model-04.bin",
+      "bytes": 83886080,
+      "sha256": "68653de58e2e8e6cce5bb027b558f1d8d13abb11ba117f0ac29ec19e35ae86a0"
+    },
+    {
+      "file": "vocal-model-05.bin",
+      "bytes": 43624874,
+      "sha256": "881a8256fc3eee9b54b582b8367dc1af716f47a93006332cee654edff9711d47"
+    }
+  ]
+}

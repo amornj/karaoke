@@ -1,13 +1,11 @@
-import { LENGTH, BLOCK, FADE, OUTPUT } from "./spectral.js";
+import { LENGTH, BLOCK, FADE, OUTPUT, LOOKAHEAD } from "./spectral.js";
 
-export const DELAY = 12288;
+export const DELAY = 11264;
 
 // Pick a single sample delay before connecting the processor. No rebuffering
 // or moving playback boundaries when an individual window takes longer.
 export function bufferFor(ms) {
-  if (ms < 35) return 9728;
-  if (ms < 58) return DELAY;
-  return 13312;
+  return Math.max(DELAY, 128*Math.ceil((OUTPUT+LOOKAHEAD+(ms+22)*44.1)/128));
 }
 
 // The worklet owns the sample clock. Only AI output for the corresponding
@@ -26,6 +24,7 @@ export class StreamEngine {
 
   reset() {
     this.position = this.sequence = this.missed = this.frames = 0;
+    this.underrunSamples = this.thinSamples = 0;
     this.lastAccepted = -1;
     this.capture.fill(0);
     this.wet.fill(0);
@@ -72,7 +71,12 @@ export class StreamEngine {
       const slot = this.position % this.delay;
       if (this.position >= this.delay && (this.position - this.delay) % BLOCK === 0) {
         if (!this.weights[(slot + FADE) % this.delay] || this.lastAccepted < this.frames) this.missed++;
-        if (++this.frames % 10 === 0) this.emit({ type: "stats", frames: this.frames, missed: this.missed });
+        if (++this.frames % 10 === 0) this.emit({ type: "stats", frames: this.frames, missed: this.missed,
+          underrunSamples: this.underrunSamples, thinSamples: this.thinSamples });
+      }
+      if (this.position >= this.delay) {
+        if (!this.weights[slot]) this.underrunSamples++;
+        else if (this.weights[slot] < .95) this.thinSamples++;
       }
       for (let c = 0; c < 2; c++) {
         const index = 2*slot+c;
@@ -84,7 +88,7 @@ export class StreamEngine {
         this.original[index] = this.capture[c*LENGTH + this.position % LENGTH] = c ? right : left;
       }
       this.weights[slot] = 0;
-      if (++this.position === this.sequence*BLOCK + OUTPUT) this.analyze();
+      if (++this.position === this.sequence*BLOCK + OUTPUT + LOOKAHEAD) this.analyze();
     }
   }
 }

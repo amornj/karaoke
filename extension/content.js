@@ -93,7 +93,8 @@
         const text = data.missed / data.frames > 0.1
           ? "GPU overloaded · " + data.missed + "/" + data.frames + " late · close other GPU apps"
           : `WebGPU · ${latency} ms audio buffer · ${data.missed}/${data.frames} late`;
-        report(text, { inference: data.inference, missed: data.missed, frames: data.frames });
+        report(text, { inference: data.inference, missed: data.missed, frames: data.frames,
+          underrunSamples: data.underrunSamples, thinSamples: data.thinSamples });
       }
     };
     return model;

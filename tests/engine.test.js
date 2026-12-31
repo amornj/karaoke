@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { StreamEngine, DELAY } from "../extension/engine.js";
 import { LENGTH, BLOCK, FADE, OUTPUT, analyze, subtract } from "../extension/spectral.js";
+import * as demucs from "../scripts/htdemucs-spectral.mjs";
 
 test("neural branch reconstruction preserves stereo time alignment", () => {
+  const { LENGTH, BLOCK, FADE, OUTPUT, analyze, subtract } = demucs;
   const audio = new Float32Array(2*LENGTH);
   let seed = 7;
   for (let i = 0; i < audio.length; i++) {
@@ -46,6 +48,8 @@ test("overlapping stereo estimates stay aligned through multiple ring wraps", ()
     }
   }
   assert.equal(engine.missed,0);
+  assert.equal(engine.underrunSamples,0);
+  assert.equal(engine.thinSamples,0);
 });
 
 test("missed AI windows never open the original vocal path or extend the delay", () => {

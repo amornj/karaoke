@@ -1,6 +1,7 @@
 import { bufferFor } from "./engine.js";
 import * as ort from "./ort.webgpu.min.mjs";
 import { separate, LENGTH } from "./spectral.js";
+import { loadWeights } from "./model-loader.js";
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -10,12 +11,11 @@ async function initialize(port) {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("Enable Chrome graphics acceleration and restart Chrome.");
   ort.env.webgpu.adapter = adapter;
-  const response = await fetch(new URL("./vocals.onnx", import.meta.url));
-  if (!response.ok) throw new Error("Missing bundled vocal model. Reinstall the complete extension folder.");
-  const weights = await response.arrayBuffer();
+  let weights = await loadWeights();
   const session = await ort.InferenceSession.create(weights, {
     executionProviders: ["webgpu"], graphOptimizationLevel: "all",
   });
+  weights = undefined;
   const probe = new Float32Array(LENGTH * 2);
   for (let i = 0; i < probe.length; i++) probe[i] = (Math.random()-0.5)*0.02;
   await separate(ort, session, probe);

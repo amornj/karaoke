@@ -1,4 +1,4 @@
-import { fft } from "./spectral.js";
+import { fft } from "./pitch-fft.js";
 
 // Streaming phase vocoder for players whose worklets restrict WebAssembly.
 // Follow the phase of nearby peaks, then compensate the spectral envelope.

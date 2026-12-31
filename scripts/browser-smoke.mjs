@@ -5,7 +5,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 
 const extension = path.resolve(".local/browser-test/build");
-await cp("extension",extension,{recursive:true});
+await cp(process.env.EXTENSION_SOURCE || "extension",extension,{recursive:true});
 const manifest = JSON.parse(await readFile(path.join(extension,"manifest.json"),"utf8"));
 manifest.host_permissions=["https://www.youtube.com/*"];
 await writeFile(path.join(extension,"manifest.json"), JSON.stringify(manifest));
@@ -22,22 +22,29 @@ try {
   if (process.env.COMPARE_REFERENCE === "1") {
     const bench = await context.newPage();
     await bench.goto(`chrome-extension://${extensionId}/popup.html`);
-    const audio = await readFile(".local/input.f32");
-    const reference = await readFile(".local/ref.f32");
+    const audio = await readFile(process.env.REFERENCE_AUDIO || ".local/input.f32");
+    const reference = await readFile(process.env.REFERENCE_BACKING || ".local/ref.f32");
     const actual = await bench.evaluate(async input => {
       const ort = await import("./ort.webgpu.min.mjs");
       const { separate } = await import("./spectral.js");
       ort.env.wasm.numThreads=1;
       ort.env.wasm.wasmPaths=chrome.runtime.getURL("/");
-      const session = await ort.InferenceSession.create(new Uint8Array(await (await fetch("vocals.onnx")).arrayBuffer()),{executionProviders:["webgpu"]});
+      const bundled=await fetch("model.json");
+      const weights=bundled.ok?await (await import('./model-loader.js')).loadWeights():new Uint8Array(await (await fetch("vocals.onnx")).arrayBuffer());
+      const session = await ort.InferenceSession.create(weights,{executionProviders:["webgpu"]});
       const result = await separate(ort,session,Float32Array.from(input));
-      return Array.from(result);
+      const silent = await separate(ort,session,new Float32Array(input.length));
+      await session.release();
+      return { samples:Array.from(result),silencePeak:Math.max(...silent.map(Math.abs)) };
     },Array.from(new Float32Array(audio.buffer,audio.byteOffset,audio.length/4)));
     const ref = new Float32Array(reference.buffer,reference.byteOffset,reference.length/4);
-    assert.equal(actual.length, ref.length);
-    const mse = actual.reduce((sum, x,i) => sum+(x-ref[i])**2,0)/actual.length;
+    assert.equal(actual.samples.length, ref.length);
+    const mse = actual.samples.reduce((sum, x,i) => sum+(x-ref[i])**2,0)/actual.samples.length;
     console.log("WebGPU vs PyTorch RMS difference:",Math.sqrt(mse));
     assert.ok(Math.sqrt(mse) < 0.001);
+    assert.ok(actual.samples.every(Number.isFinite));
+    assert.ok(actual.silencePeak<1e-6,"Silence must not replay any preceding audio");
+    await writeFile('.local/browser-test/numeric-parity.json',JSON.stringify({rmsError:Math.sqrt(mse),silencePeak:actual.silencePeak}));
     await bench.close();
   }
   const videoMode = process.env.VIDEO_TEST === "1";
@@ -160,7 +167,11 @@ try {
       })]);
       assert.ok(updated.ok, JSON.stringify(updated));
     }
-    if (state.frames >= Number(process.env.MIN_FRAMES || 200)) { assert.ok(state.inference > 0); assert.ok(state.missed < 3); passed = true; break; }
+    if (state.frames >= Number(process.env.MIN_FRAMES || 200)) {
+      const playback=await media.locator('#media').evaluate(el=>({time:el.currentTime,totalFrames:el.getVideoPlaybackQuality().totalVideoFrames,droppedFrames:el.getVideoPlaybackQuality().droppedVideoFrames,width:el.videoWidth,height:el.videoHeight}));
+      await writeFile(process.env.TEST_RESULT || '.local/browser-test/latest-result.json',JSON.stringify({source:process.env.EXTENSION_SOURCE||'extension',video:videoMode,state,playback},null,2));
+      assert.ok(state.inference > 0); assert.ok(state.missed < 3); passed = true; break;
+    }
     if (!state.active && !state.text.includes("Preparing")) throw Error(state.text);
   }
   assert.ok(passed, "No WebGPU processing results");

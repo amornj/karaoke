@@ -86,6 +86,7 @@ async function handle(message, sender) {
         active: Boolean(message.active), text: String(message.text).slice(0, 240),
         epoch: message.epoch,
         inference: message.inference || 0, missed: message.missed, frames: message.frames,
+        underrunSamples: message.underrunSamples, thinSamples: message.thinSamples,
         latency: message.latency || 0,
       }, true);
       return {};

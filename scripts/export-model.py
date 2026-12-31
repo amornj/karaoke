@@ -58,7 +58,7 @@ if __name__ == "__main__":
     del graph.graph.node[:]
     graph.graph.node.extend(casts + original)
     onnx.checker.check_model(graph)
-    onnx.save(graph, root / "extension/vocals.onnx")
+    onnx.save(graph, root / ".local/htdemucs-vocals.onnx")
     # Optional parity fixtures for COMPARE_REFERENCE=1 in the browser test.
     ref = get_model("htdemucs").models[0].eval()
     ref.use_train_segment = False

@@ -3,9 +3,14 @@ import { chromium } from "@playwright/test";
 import { cp, readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";
+import {simulateInference} from './fixture-inference.mjs';
 
 const extension = path.resolve(".local/browser-test/build");
 await cp(process.env.EXTENSION_SOURCE || "extension",extension,{recursive:true});
+let fixtureHop=.1,progressFrames=10,warmFrames=30;
+let minimumFrames=Number(process.env.MIN_FRAMES||200);
+const inferencePath=path.join(extension,'inference.js');
+await writeFile(inferencePath,simulateInference(await readFile(inferencePath,'utf8'),process.env.TEST_AI_DELAY_MS));
 const manifest = JSON.parse(await readFile(path.join(extension,"manifest.json"),"utf8"));
 manifest.host_permissions=["https://www.youtube.com/*"];
 await writeFile(path.join(extension,"manifest.json"), JSON.stringify(manifest));
@@ -36,7 +41,7 @@ const context = await chromium.launchPersistentContext(path.resolve(`.local/brow
     "--autoplay-policy=no-user-gesture-required", "--mute-audio"],
 });
 const errors = [];
-try {
+browserChecks: try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
   const extensionId = new URL(worker.url()).host;
   const hostCount = () => worker.evaluate(async () => (await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length);
@@ -45,9 +50,10 @@ try {
     await bench.goto(`chrome-extension://${extensionId}/popup.html`);
     const audio = await readFile(process.env.REFERENCE_AUDIO || ".local/input.f32");
     const reference = await readFile(process.env.REFERENCE_BACKING || ".local/ref.f32");
-    const actual = await bench.evaluate(async input => {
+    const actual = await bench.evaluate(async ({input,block}) => {
       const ort = await import("./ort.webgpu.min.mjs");
-      const { separate } = await import("./spectral.js");
+      const spectral = await import("./spectral.js");
+      const separate=block?spectral.createSpectral({frames:70,block}).separate:spectral.separate;
       ort.env.wasm.numThreads=1;
       ort.env.wasm.wasmPaths=chrome.runtime.getURL("/");
       const bundled=await fetch("model.json");
@@ -57,7 +63,7 @@ try {
       const silent = await separate(ort,session,new Float32Array(input.length));
       await session.release();
       return { samples:Array.from(result),silencePeak:Math.max(...silent.map(Math.abs)) };
-    },Array.from(new Float32Array(audio.buffer,audio.byteOffset,audio.length/4)));
+    },{input:Array.from(new Float32Array(audio.buffer,audio.byteOffset,audio.length/4)),block:Number(process.env.REFERENCE_BLOCK||0)});
     const ref = new Float32Array(reference.buffer,reference.byteOffset,reference.length/4);
     assert.equal(actual.samples.length, ref.length);
     const mse = actual.samples.reduce((sum, x,i) => sum+(x-ref[i])**2,0)/actual.samples.length;
@@ -80,7 +86,7 @@ try {
     headers: { "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-src 'self' https:; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'" }, body: '<input id="file" type="file"><video id="media" controls style="width:800px"></video><script>document.querySelector("#file").onchange=e=>document.querySelector("#media").src=URL.createObjectURL(e.target.files[0])</script>' }));
 
   await media.goto("https://www.youtube.com/demo");
-  const frames = 44100 * Math.max(65, Number(process.env.TEST_SECONDS || 12) + 15);
+  const frames = 44100 * Math.max(180, Number(process.env.TEST_SECONDS || 20) + 15);
   const wav = Buffer.alloc(44 + frames * 4);
   wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22);
@@ -172,14 +178,19 @@ try {
   await popup.locator("#start").click();
   await media.bringToFront();
   let passed = false;
-  for (let i=0; i<60; i++) {
+  for (let i=0; i<Math.max(60,minimumFrames*fixtureHop+40); i++) {
     await new Promise(resolve => setTimeout(resolve, 1000));
     const state = await popup.evaluate(async () => {
       const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
       return chrome.runtime.sendMessage({ type: "status", tabId: tab.id });
     });
     console.log(state.text, state.inference);
-    if (state.frames >= 30 && !globalThis.adjusted) {
+    if(state.hop) {
+      fixtureHop=state.hop/1000;
+      progressFrames=Math.ceil(1/fixtureHop);warmFrames=Math.ceil(3/fixtureHop);
+      minimumFrames=Number(process.env.MIN_FRAMES||Math.ceil(Number(process.env.TEST_SECONDS||20)/fixtureHop));
+    }
+    if (state.frames >= warmFrames && !globalThis.adjusted) {
       globalThis.adjusted = true;
       const updated = await Promise.race([new Promise((_,reject)=>setTimeout(()=>reject(Error("Pitch initialization stalled: "+JSON.stringify(errors))),6000)),popup.evaluate(async () => {
         const [tab] = await chrome.tabs.query({ url: "https://www.youtube.com/demo" });
@@ -188,7 +199,7 @@ try {
       })]);
       assert.ok(updated.ok, JSON.stringify(updated));
     }
-    if (state.frames >= Number(process.env.MIN_FRAMES || 200)) {
+    if (state.frames >= minimumFrames) {
       const playback=await media.locator('#media').evaluate(el=>({time:el.currentTime,totalFrames:el.getVideoPlaybackQuality().totalVideoFrames,droppedFrames:el.getVideoPlaybackQuality().droppedVideoFrames,width:el.videoWidth,height:el.videoHeight}));
       await writeFile(process.env.TEST_RESULT || '.local/browser-test/latest-result.json',JSON.stringify({source:process.env.EXTENSION_SOURCE||'extension',video:videoMode,state,playback},null,2));
       assert.ok(state.inference > 0); assert.ok(state.missed < 3); passed = true; break;
@@ -196,6 +207,9 @@ try {
     if (!state.active && !state.text.includes("Preparing")) throw Error(state.text);
   }
   assert.ok(passed, "No WebGPU processing results");
+  if(Number(process.env.TEST_AI_DELAY_MS)>=120)assert.equal((JSON.parse(await readFile(process.env.TEST_RESULT||'.local/browser-test/latest-result.json'))).state.hop,500,'A slow processor must choose the efficient profile');
+  if(process.env.ASSERT_FAST_PROFILE==='1')assert.equal((JSON.parse(await readFile(process.env.TEST_RESULT||'.local/browser-test/latest-result.json'))).state.hop,100,'Fast hardware must retain the low-latency profile');
+  if(process.env.PROFILE_ONLY==='1')break browserChecks;
   assert.equal(await hostCount(),1,"Processing must run in one offscreen GPU host");
   await media.locator("#subtitle-toggle").click({ timeout: 4000 });
   assert.equal(await media.locator("#subtitle-toggle").innerText(), "Subtitles on");
@@ -225,12 +239,13 @@ try {
   const waitForAudio = async (afterEpoch = -1, documentId = null) => {
     await popup.waitForFunction(async ({ tabId, afterEpoch, documentId }) => {
       const result = await chrome.runtime.sendMessage({ type: "status", tabId });
+      const progressFrames=Math.ceil(1000/(result.hop||100));
       const [injected]=await chrome.scripting.executeScript({target:{tabId},func:()=>globalThis.fixturePlayback?.()});
       const live=injected.result;
       return result.enabled && result.active && live?.processing && live.current &&
         result.epoch === live.epoch && result.activation === live.activation && result.epoch > afterEpoch &&
         result.documentId === injected.documentId && (!documentId || result.documentId === documentId) &&
-        result.frames >= 10 && result.inference > 0;
+        result.frames >= progressFrames && result.inference > 0;
     }, { tabId: mediaTabId, afterEpoch, documentId }, { timeout: 25000, polling:100 });
   };
   let initialFrame = await media.locator("iframe").elementHandle();
@@ -252,10 +267,10 @@ try {
     if(frame.contentDocument?.readyState==='complete')resolve();else frame.addEventListener('load',resolve,{once:true});
   }));
   console.log('Subframe loading events:',JSON.stringify(await worker.evaluate(()=>globalThis.fixtureTabUpdates)));
-  await popup.waitForFunction(async({tabId,frames,epoch})=>{
+  await popup.waitForFunction(async({tabId,frames,epoch,progressFrames})=>{
     const result=await chrome.runtime.sendMessage({type:'status',tabId});
-    return result.active&&result.epoch===epoch&&result.frames>=frames+10;
-  },{tabId:mediaTabId,frames:beforeFrameLoad.frames,epoch:beforeFrameLoad.epoch},{timeout:12000});
+    return result.active&&result.epoch===epoch&&result.frames>=frames+progressFrames;
+  },{tabId:mediaTabId,frames:beforeFrameLoad.frames,epoch:beforeFrameLoad.epoch,progressFrames},{timeout:12000});
   assert.equal(await hostCount(),1,'Loading an ad subframe must keep the current GPU worker alive');
   await media.locator('#ad-fixture').evaluate(frame=>frame.remove());
   console.log('Subframe loading preserves continuous AI playback');
@@ -271,10 +286,10 @@ try {
     globalThis.fixtureUpdateHandler(tabId,{status:'complete'},tab);
   },mediaTabId);
   await new Promise(resolve=>setTimeout(resolve,1500));
-  await popup.waitForFunction(async({tabId,frames,epoch})=>{
+  await popup.waitForFunction(async({tabId,frames,epoch,progressFrames})=>{
     const result=await chrome.runtime.sendMessage({type:'status',tabId});
-    return result.active&&result.epoch===epoch&&result.frames>=frames+20;
-  },{tabId:mediaTabId,frames:beforeCancelledLoad.frames,epoch:beforeCancelledLoad.epoch},{timeout:12000});
+    return result.active&&result.epoch===epoch&&result.frames>=frames+progressFrames*2;
+  },{tabId:mediaTabId,frames:beforeCancelledLoad.frames,epoch:beforeCancelledLoad.epoch,progressFrames},{timeout:12000});
   await waitForSound();
   assert.equal(await initialFrame.evaluate(frame=>frame.isConnected),true,'An aborted load must preserve the warm model');
   console.log('Same-document loading notification preserves the model and audio');
@@ -330,10 +345,10 @@ try {
   // Kill the test worker without notifying the page, as with a lost renderer.
   // The audio-clock watchdog must notice and create a fresh worker by itself.
   await media.waitForFunction(()=>!document.querySelector('iframe[data-model-check="warm"]'),null,{timeout:20000});
-  await popup.waitForFunction(async({tabId,epoch})=>{
+  await popup.waitForFunction(async({tabId,epoch,progressFrames})=>{
     const result=await chrome.runtime.sendMessage({type:'status',tabId});
-    return result.enabled&&result.active&&result.epoch>epoch&&result.frames>=10&&result.inference>0;
-  },{tabId:mediaTabId,epoch:beforeWorkerLoss.epoch},{timeout:30000});
+    return result.enabled&&result.active&&result.epoch>epoch&&result.frames>=progressFrames&&result.inference>0;
+  },{tabId:mediaTabId,epoch:beforeWorkerLoss.epoch,progressFrames},{timeout:30000});
   await waitForAudio(beforeWorkerLoss.epoch);
   await waitForSound();
   assert.equal(await initialFrame.evaluate(frame=>frame.isConnected),false,'A dead worker must be replaced');
@@ -442,10 +457,10 @@ try {
   await popup.waitForFunction(() => !document.querySelector("#start").disabled);
   await popup.locator("#start").click();
   await media.bringToFront();
-  await popup.waitForFunction(async tabId => {
+  await popup.waitForFunction(async ({tabId,progressFrames}) => {
     const result = await chrome.runtime.sendMessage({type:"status", tabId});
-    return result.active && result.frames >= 10 && result.inference > 0;
-  }, mediaTabId, {timeout:15000});
+    return result.active && result.frames >= progressFrames && result.inference > 0;
+  }, {tabId:mediaTabId,progressFrames}, {timeout:15000});
   await popup.locator("#stop").click();
   await media.locator("iframe").waitFor({state:"detached",timeout:5000});
   assert.equal(await hostCount(),0,"Re-enabled GPU host must also close on Stop");

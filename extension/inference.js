@@ -1,6 +1,6 @@
-import { bufferFor } from "./engine.js";
+import { bufferFor, selectProfile } from "./engine.js";
 import * as ort from "./ort.webgpu.min.mjs";
-import { separate, LENGTH } from "./spectral.js";
+import { separate as fastSeparate, createSpectral, LENGTH, BLOCK } from "./spectral.js";
 import { loadWeights } from "./model-loader.js";
 
 ort.env.wasm.numThreads = 1;
@@ -18,14 +18,28 @@ async function initialize(port) {
   weights = undefined;
   const probe = new Float32Array(LENGTH * 2);
   for (let i = 0; i < probe.length; i++) probe[i] = (Math.random()-0.5)*0.02;
-  await separate(ort, session, probe);
+  await fastSeparate(ort, session, probe);
   const timings = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 12; i++) {
     const t = performance.now();
-    await separate(ort, session, probe);
+    await fastSeparate(ort, session, probe);
     timings.push(performance.now() - t);
   }
-  const delay = bufferFor(Math.max(...timings));
+  // Discard cold JIT/compiler samples so a fast GPU is not classified as slow
+  // just because its first few calls include initialization or collection.
+  timings.splice(0,timings.length-6);
+  const sorted=timings.toSorted((a,b)=>a-b);
+  const benchmark=(sorted[2]+sorted[3])/2;
+  const profile=selectProfile(benchmark);
+  const separate=profile.block===BLOCK?fastSeparate:createSpectral({frames:70,...profile}).separate;
+  // Recheck the complete path with the selected extraction length. Neither
+  // the checkpoint nor its numeric precision changes between profiles.
+  for(let i=0;i<3;i++) {
+    const t=performance.now();
+    await separate(ort, session, probe);
+    timings.push(performance.now()-t);
+  }
+  const delay = bufferFor(Math.max(...timings),profile);
   if (!ort.env.webgpu.device) throw new Error("WebGPU device initialization failed.");
   ort.env.webgpu.device.lost.then(() => port.postMessage({ type: "error", message: "WebGPU device lost. Restart processing." }));
   let audioPort, activeEpoch, busy = false, pending, inference = 0, failed = false;
@@ -71,7 +85,7 @@ async function initialize(port) {
       audioPort?.postMessage(event.data);
     }
   };
-  port.postMessage({ type: "ready", delay, name: adapter.info?.description || adapter.info?.architecture || "WebGPU" });
+  port.postMessage({ type: "ready", delay, profile, benchmark, hop: profile.block*1000/44100, name: adapter.info?.description || adapter.info?.architecture || "WebGPU" });
 }
 
 

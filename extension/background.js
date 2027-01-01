@@ -102,6 +102,8 @@ async function handle(message, sender) {
         inference: message.inference || 0, missed: message.missed, frames: message.frames,
         underrunSamples: message.underrunSamples, thinSamples: message.thinSamples,
         latency: message.latency || 0,
+        hop: message.hop || 0,
+        benchmark: message.benchmark || 0,
       }, true);
       return {};
     });

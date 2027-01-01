@@ -6,6 +6,7 @@ import {createServer} from 'node:http';
 import {cp,readFile,writeFile,mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {simulateInference} from './fixture-inference.mjs';
 
 const folder=path.resolve('.local/background-test');await mkdir(folder,{recursive:true});
 const points=[],visibility=[];let phase='startup',base,completed=false,summary,browserVersion;
@@ -52,8 +53,8 @@ background+=`\nchrome.runtime.onMessage.addListener((message,sender)=>{
       {id:chrome.runtime.id,url:chrome.runtime.getURL('popup.html')}).catch(e=>fetch('${base}/status',{method:'POST',body:JSON.stringify({error:e.message})}));
   }
   if(message.type==='page-status') {
-    const {active,text,frames,missed,inference,latency,epoch,underrunSamples,thinSamples,visibility,timings,arrivals,position}=message;
-    fetch('${base}/status',{method:'POST',body:JSON.stringify({active,text,frames,missed,inference,latency,epoch,underrunSamples,thinSamples,visibility,timings,arrivals,position,tabActive:sender.tab?.active,tabAudible:sender.tab?.audible})}).catch(()=>{});
+    const {active,text,frames,missed,inference,latency,hop,epoch,underrunSamples,thinSamples,visibility,timings,arrivals,position}=message;
+    fetch('${base}/status',{method:'POST',body:JSON.stringify({active,text,frames,missed,inference,latency,hop,epoch,underrunSamples,thinSamples,visibility,timings,arrivals,position,tabActive:sender.tab?.active,tabAudible:sender.tab?.audible})}).catch(()=>{});
   }
 });\n`;
 await writeFile(path.join(build,'background.js'),background);
@@ -71,7 +72,7 @@ await writeFile(workletFile,(await readFile(workletFile,'utf8'))
   .replace('{ ...event, epoch: this.epoch }',"{ ...event, epoch: this.epoch, sentAt: Date.now(), ...(event.type==='stats'?{position:this.engine.position,arrivals:this.arrivals.splice(0)}:{}) }")
   .replace('this.engine.accept(data.sequence, data.samples);','this.arrivals.push({sequence:data.sequence,position:this.engine.position}); this.engine.accept(data.sequence, data.samples);'));
 const inferenceFile=path.join(build,'inference.js');
-await writeFile(inferenceFile,(await readFile(inferenceFile,'utf8')).replaceAll('\r\n','\n')
+await writeFile(inferenceFile,simulateInference(await readFile(inferenceFile,'utf8'),process.env.TEST_AI_DELAY_MS).replaceAll('\r\n','\n')
   .replace('async function run(data) {','const deliveryTimings=[];\n  async function run(data) {')
   .replace('const t = performance.now();\n      const samples', 'const queued=Date.now()-data.sentAt;\n      const t = performance.now();\n      const samples')
   .replace('inference = performance.now() - t;','inference = performance.now() - t; deliveryTimings.push({sequence:data.sequence,queued,run:inference});')
@@ -79,7 +80,7 @@ await writeFile(inferenceFile,(await readFile(inferenceFile,'utf8')).replaceAll(
 if(process.env.TEST_DELAY_SAMPLES) {
   const engineFile=path.join(build,'engine.js');
   const delay=Number(process.env.TEST_DELAY_SAMPLES);
-  assert.ok(Number.isInteger(delay)&&delay>=11264&&delay<=44100);
+  assert.ok(Number.isInteger(delay)&&delay>=11264&&delay<=132352);
   await writeFile(engineFile,(await readFile(engineFile,'utf8')).replace(/export const DELAY = \d+;/,`export const DELAY = ${delay};`));
 }
 for(const file of [workletFile,inferenceFile]) {
@@ -88,11 +89,12 @@ for(const file of [workletFile,inferenceFile]) {
 }
 async function replayBuffers(before,after) {
   const {StreamEngine}=await import('../extension/engine.js');
-  const {OUTPUT}=await import('../extension/spectral.js');
+  const {createSpectral}=await import('../extension/spectral.js');
+  const profile={block:Math.round((after.hop||100)*44.1)},spectral=createSpectral({frames:70,...profile});
   const arrivals=points.flatMap(x=>x.arrivals||[]).sort((a,b)=>a.position-b.position);
-  const output=[new Float32Array(128),new Float32Array(128)],samples=new Float32Array(OUTPUT*2),result=[];
-  for(const delay of [11264,12416,12800,13312,14336,15488,16384,17664,22016]) {
-    const engine=new StreamEngine({delay,emit:()=>{}});
+  const output=[new Float32Array(128),new Float32Array(128)],samples=new Float32Array(spectral.output*2),result=[];
+  for(const delay of [11264,12416,12800,13312,14336,15488,16384,17664,22016,66176,73728,88320,110336].filter(x=>x>=spectral.output+spectral.lookahead)) {
+    const engine=new StreamEngine({delay,profile,emit:()=>{}});
     // Replay the real sample clock and result deliveries, without redoing FFTs.
     engine.analyze=()=>engine.sequence++;
     let next=0,start;
@@ -135,7 +137,7 @@ try {
   send=(method,params={})=>new Promise((resolve,reject)=>{const next=++id;pending.set(next,{resolve,reject});socket.send(JSON.stringify({id:next,method,params}));});
   browserVersion=await send('Browser.getVersion');
   const player=await send('Target.createTarget',{url:base+'/player'});
-  await until(()=>points.some(x=>x.frames>=30),60000);
+  await until(()=>points.some(x=>x.frames*(x.hop||100)>=3000),60000);
   let cover,stressBefore,stressAfter;
   if(tabSwitches>1) {
     stressBefore=points.findLast(x=>x.frames);phase='switching';
@@ -162,10 +164,10 @@ try {
   const before=points.findLast(x=>x.phase==='foreground'&&x.frames);
   const inactive=points.filter(x=>x.phase==='background'&&x.tabActive===false&&x.frames);
   const after=inactive.at(-1);
-  assert.ok(after&&after.frames-before.frames>=backgroundSeconds*8,'AI audio must keep progressing while another tab is selected');
+  assert.ok(after&&after.frames-before.frames>=backgroundSeconds*1000/(after.hop||100)*.8,'AI audio must keep progressing while another tab is selected');
   const deliveries=inactive.flatMap(x=>x.timings||[]);
   const durations=deliveries.map(x=>x.run).sort((a,b)=>a-b);
-  summary={backgroundSeconds,tabSwitches,reportedVisibility:[...new Set(inactive.map(x=>x.visibility))],
+  summary={backgroundSeconds,tabSwitches,hopMs:after.hop||100,reportedVisibility:[...new Set(inactive.map(x=>x.visibility))],
     processedWindows:after.frames-before.frames,latencyMs:after.latency,
     additionalLate:after.missed-before.missed,additionalUnderrunSamples:after.underrunSamples-before.underrunSamples,
     additionalThinSamples:after.thinSamples-before.thinSamples,

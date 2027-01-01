@@ -1,19 +1,34 @@
 import { LENGTH, BLOCK, FADE, OUTPUT, LOOKAHEAD } from "./spectral.js";
 
-// Hidden-tab transitions produced a 186 ms inference spike on the test GPU.
-// Keep one fixed buffer with room for that burst instead of rebuffering live.
 export const DELAY = 15488;
+export const EFFICIENT_BLOCK = 22050;
+
+export function selectProfile(milliseconds) {
+  return { block: milliseconds > 95 ? EFFICIENT_BLOCK : BLOCK };
+}
+
+function blockFor(profile) {
+  const block=profile?.block ?? BLOCK;
+  if(block!==BLOCK && block!==EFFICIENT_BLOCK)throw Error('Invalid audio processing profile');
+  return block;
+}
 
 // Pick a single sample delay before connecting the processor. No rebuffering
 // or moving playback boundaries when an individual window takes longer.
-export function bufferFor(ms) {
-  return Math.max(DELAY, 128*Math.ceil((OUTPUT+LOOKAHEAD+(ms+22)*44.1)/128));
+export function bufferFor(ms,profile) {
+  const block=blockFor(profile),output=OUTPUT+block-BLOCK;
+  const minimum=block===BLOCK?DELAY:66176;
+  return Math.max(minimum, 128*Math.ceil((output+LOOKAHEAD+(ms+22)*44.1)/128));
 }
 
 // The worklet owns the sample clock. Only AI output for the corresponding
 // input window can enter playback. Late windows expire without resetting time.
 export class StreamEngine {
-  constructor({ emit, delay = DELAY }) {
+  constructor({ emit, profile, delay = bufferFor(0,profile) }) {
+    this.block=blockFor(profile);
+    this.output=OUTPUT+this.block-BLOCK;
+    this.statsEvery=Math.max(1,Math.round(44100/this.block));
+    if(delay<this.output+LOOKAHEAD)throw Error('Audio buffer is shorter than its processing window');
     this.delay = delay;
     this.emit = emit;
     this.capture = new Float32Array(LENGTH*2);
@@ -35,15 +50,15 @@ export class StreamEngine {
   }
 
   accept(sequence, samples) {
-    const start = sequence*BLOCK + this.delay;
+    const start = sequence*this.block + this.delay;
     const skip = Math.max(0, this.position - start);
     if (!Number.isInteger(sequence) || sequence <= this.lastAccepted || sequence >= this.sequence ||
-        skip >= BLOCK || samples.length !== 2*OUTPUT) return;
+        skip >= this.block || samples.length !== 2*this.output) return;
     this.lastAccepted = sequence;
-    for (let i = skip; i < OUTPUT; i++) {
+    for (let i = skip; i < this.output; i++) {
       const slot = (start+i) % this.delay;
       const previous = this.weights[slot];
-      const remaining = Math.min(1, (OUTPUT-i)/FADE);
+      const remaining = Math.min(1, (this.output-i)/FADE);
       // Replace the previous forecast gradually. When a result is late,
       // the preceding AI estimate has already covered part of this hop.
       const blend = previous ? Math.min(1, (i-skip)/FADE) : skip ? Math.min(1,(i-skip)/128) : 1;
@@ -71,9 +86,9 @@ export class StreamEngine {
       const left = input[0]?.[i] ?? 0;
       const right = input[1]?.[i] ?? left;
       const slot = this.position % this.delay;
-      if (this.position >= this.delay && (this.position - this.delay) % BLOCK === 0) {
+      if (this.position >= this.delay && (this.position - this.delay) % this.block === 0) {
         if (!this.weights[(slot + FADE) % this.delay] || this.lastAccepted < this.frames) this.missed++;
-        if (++this.frames % 10 === 0) this.emit({ type: "stats", frames: this.frames, missed: this.missed,
+        if (++this.frames % this.statsEvery === 0) this.emit({ type: "stats", frames: this.frames, missed: this.missed,
           underrunSamples: this.underrunSamples, thinSamples: this.thinSamples });
       }
       if (this.position >= this.delay) {
@@ -90,7 +105,7 @@ export class StreamEngine {
         this.original[index] = this.capture[c*LENGTH + this.position % LENGTH] = c ? right : left;
       }
       this.weights[slot] = 0;
-      if (++this.position === this.sequence*BLOCK + OUTPUT + LOOKAHEAD) this.analyze();
+      if (++this.position === this.sequence*this.block + this.output + LOOKAHEAD) this.analyze();
     }
   }
 }

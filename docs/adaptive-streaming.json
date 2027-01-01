@@ -1,0 +1,157 @@
+{
+  "version": "0.4.3",
+  "hardware": "NVIDIA GeForce RTX 5070 Ti on Windows",
+  "browser": "Chrome/145.0.7632.6",
+  "model": {
+    "name": "Mel-Band RoFormer",
+    "sha256": "e36123a359870cbaa54f419de015059bc6490a51f24091e9b38ca41985d5e13a",
+    "checkpointSha256": "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e",
+    "inputFrames": 70,
+    "sampleRate": 44100,
+    "contextSamples": 30429,
+    "precision": "Float16 weight storage, float32 computation; identical in both profiles"
+  },
+  "selection": "Median of the last six of twelve warmed fast-profile calls: <=95 ms chooses 100 ms hop; otherwise 500 ms hop. Selected extraction is measured again for buffer sizing.",
+  "qualityMetric": "Fixed-gain backing SNR on one original generated speech/instrumental fixture with three variants; not BSSEval SDR or a singing benchmark.",
+  "quality": [
+    {
+      "variant": "dry",
+      "fast": {
+        "hopMs": 100,
+        "backingSnrDb": 16.09294891357422,
+        "worstSecondDb": 11.227823257446289,
+        "medianSecondDb": 16.6185359954834
+      },
+      "efficient": {
+        "hopMs": 500,
+        "backingSnrDb": 16.987560272216797,
+        "worstSecondDb": 12.880749702453613,
+        "medianSecondDb": 17.633590698242188
+      }
+    },
+    {
+      "variant": "offcenter",
+      "fast": {
+        "hopMs": 100,
+        "backingSnrDb": 15.054598808288574,
+        "worstSecondDb": 10.881370544433594,
+        "medianSecondDb": 14.872831344604492
+      },
+      "efficient": {
+        "hopMs": 500,
+        "backingSnrDb": 15.496234893798828,
+        "worstSecondDb": 12.588639259338379,
+        "medianSecondDb": 15.64078426361084
+      }
+    },
+    {
+      "variant": "quiet",
+      "fast": {
+        "hopMs": 100,
+        "backingSnrDb": 19.581954956054688,
+        "worstSecondDb": 15.331367492675781,
+        "medianSecondDb": 20.133188247680664
+      },
+      "efficient": {
+        "hopMs": 500,
+        "backingSnrDb": 20.446002960205078,
+        "worstSecondDb": 16.796812057495117,
+        "medianSecondDb": 20.574142456054688
+      }
+    }
+  ],
+  "reference": {
+    "efficientOutputSamplesPerChannel": 23814,
+    "rmsError": 0.000010187721305583598,
+    "silencePeak": 0
+  },
+  "playback": [
+    {
+      "name": "fast",
+      "simulatedLatencyAddedMs": 0,
+      "video": true,
+      "startupBenchmarkMs": 85.59999999403954,
+      "hopMs": 100,
+      "bufferMs": 351,
+      "lastReportedProcessingMs": 86.89999997615814,
+      "windows": 30,
+      "late": 0,
+      "underrunSamples": 0,
+      "thinSamples": 0,
+      "lifecycleSuitePassed": true
+    },
+    {
+      "name": "efficient-simulated",
+      "simulatedLatencyAddedMs": 250,
+      "video": false,
+      "startupBenchmarkMs": 312.15000000596046,
+      "hopMs": 500,
+      "bufferMs": 1501,
+      "lastReportedProcessingMs": 350.80000001192093,
+      "windows": 10,
+      "late": 0,
+      "underrunSamples": 0,
+      "thinSamples": 0,
+      "lifecycleSuitePassed": true
+    }
+  ],
+  "hiddenTab": {
+    "simulatedLatencyAddedMs": 250,
+    "pageDebuggerAttached": false,
+    "normalThrottling": true,
+    "backgroundSeconds": 12,
+    "tabSwitches": 3,
+    "hopMs": 500,
+    "reportedVisibility": [
+      "hidden"
+    ],
+    "processedWindows": 26,
+    "latencyMs": 1501,
+    "additionalLate": 0,
+    "additionalUnderrunSamples": 0,
+    "additionalThinSamples": 0,
+    "inferenceP50Ms": 349.19999998807907,
+    "inferenceP95Ms": 356.30000001192093,
+    "inferenceMaxMs": 356.9000000357628,
+    "queueMaxMs": 1,
+    "switching": {
+      "additionalLate": 0,
+      "additionalUnderrunSamples": 0,
+      "additionalThinSamples": 0
+    },
+    "bufferReplays": [
+      {
+        "delayMs": 1500.5895691609978,
+        "additionalLate": 0,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 0
+      },
+      {
+        "delayMs": 1671.8367346938776,
+        "additionalLate": 0,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 0
+      },
+      {
+        "delayMs": 2002.7210884353742,
+        "additionalLate": 0,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 0
+      },
+      {
+        "delayMs": 2501.950113378685,
+        "additionalLate": 0,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 0
+      }
+    ]
+  },
+  "limitations": [
+    "No physical Intel Mac, Radeon Pro 5500 XT or M1 benchmark was performed.",
+    "Latency injection exercises scheduling with the real network; it does not emulate a specific GPU or driver.",
+    "Only short local original fixtures and a test-pattern video were used. Real YouTube songs, ads, long sessions and TV Cast still require listening tests.",
+    "The efficient path uses five times fewer neural-network calls, not a guaranteed fivefold total speedup.",
+    "If sustained processing exceeds the 500 ms hop, a larger buffer alone cannot make playback sustainable.",
+    "Changing extraction boundaries can affect different songs differently; the positive controlled fixture scores do not guarantee equal quality across all music."
+  ]
+}

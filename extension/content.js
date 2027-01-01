@@ -13,6 +13,8 @@
     chrome.runtime.sendMessage({ type: "page-status", activation: configuration?.activation,
       active: Boolean(session), epoch, text,
       latency: session ? Math.round(gpu.info.delay * 1000 / context.sampleRate) : 0,
+      hop: session ? gpu.info.hop : 0,
+      benchmark: session ? gpu.info.benchmark : 0,
       ...stats }).catch(() => {});
   }
 
@@ -176,9 +178,10 @@
       } else if (session && data.type === "stats" && data.epoch === epoch) {
         lastProgress = context.currentTime;
         const latency = Math.round(model.info.delay * 1000 / context.sampleRate);
+        const timing = `AI ${Math.round(data.inference)}/${model.info.hop || 100} ms`;
         const text = data.missed / data.frames > 0.1
-          ? "GPU overloaded · " + data.missed + "/" + data.frames + " late · close other GPU apps"
-          : `WebGPU · ${latency} ms audio buffer · ${data.missed}/${data.frames} late`;
+          ? `GPU overloaded · ${timing} · ${data.missed}/${data.frames} late`
+          : `WebGPU · ${timing} · ${latency} ms audio buffer · ${data.missed}/${data.frames} late`;
         report(text, { inference: data.inference, missed: data.missed, frames: data.frames,
           underrunSamples: data.underrunSamples, thinSamples: data.thinSamples });
       }
@@ -220,7 +223,7 @@
 
       detachPlayer();
       const node = new AudioWorkletNode(context, "local-karaoke", {
-        processorOptions: { delay: model.info.delay },
+        processorOptions: { delay: model.info.delay, profile: model.info.profile },
         outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit",
       });
       let record = sources.get(video);

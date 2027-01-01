@@ -31,7 +31,9 @@ Scores are fixed-gain accompaniment SNR against the known instrumental, dB; high
 
 The worst evaluated second of the centered mixture improved from 6.90 to 11.23 dB with RoFormer. SCNet is competitive on this quality fixture but misses the browser performance requirement.
 
-The deployed RoFormer profile uses 30,429 context samples, a 4,410-sample hop, 882-sample crossfade, 882-sample reserve and 882 samples of right context. The quality comparison uses those same extraction boundaries. Offline quality scores use PyTorch; the packaged browser model's full-path output on a non-silent speech/music window matches PyTorch with RMS error 0.00001265. A subsequent silent input produces exactly zero output.
+The 0.4.0–0.4.2 RoFormer profile uses 30,429 context samples, a 4,410-sample hop, 882-sample crossfade, 882-sample reserve and 882 samples of right context. The quality comparison above uses those same extraction boundaries. Offline quality scores use PyTorch; the packaged browser model's full-path output on a non-silent speech/music window matches PyTorch with RMS error 0.00001265. A subsequent silent input produces exactly zero output.
+
+Version 0.4.3 keeps that fast profile and adds a 22,050-sample hop for slower GPUs, with the same model/input shape and precision. Selection uses warmed processing measurements; fast hardware keeps the 351 ms floor and the efficient profile uses a 1,501 ms floor. The efficient extraction improved the three controlled quality fixtures and matched an independent PyTorch waveform reference with RMS error 0.00001019. See [adaptive-profile measurements](adaptive-streaming.json), including the limits of the simulated slow-GPU tests. A real Intel/Radeon Mac was not benchmarked here.
 
 ## Streaming result in 0.4.0
 

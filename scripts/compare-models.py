@@ -75,7 +75,8 @@ def main():
     elif args.model == "scnet":
         profiles = [("short",14336,2048,1024,0,1024), ("context-0.7s",30720,2048,1024,0,2048)]
     else:
-        profiles = [("short",16317,4410,882,0,882), ("context-0.7s",30429,4410,882,0,882), ("context-1.5s",65709,4410,882,0,1764), ("live-0.7s",30429,4410,882,882,882)]
+        profiles = [("short",16317,4410,882,0,882), ("context-0.7s",30429,4410,882,0,882), ("context-1.5s",65709,4410,882,0,1764), ("live-0.7s",30429,4410,882,882,882),
+                    ("hop-250ms",30429,11025,882,882,882), ("hop-400ms",30429,17640,882,882,882), ("hop-500ms",30429,22050,882,882,882)]
     for label,length,block,fade,reserve,lookahead in profiles:
         if args.profiles and label not in args.profiles.split(","): continue
         backing = np.zeros_like(mixture)

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createSpectral } from "../extension/spectral.js";
 
 test("RoFormer STFT preserves both stereo channels, DC and Nyquist through reconstruction",()=>{
-  const spectral=createSpectral();
+  const spectral=createSpectral({block:22050});
   const input=new Float32Array(spectral.length*2);
   let seed=42;
   for(let i=0;i<input.length;i++) {

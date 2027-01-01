@@ -3,7 +3,7 @@ import { StreamEngine } from "./engine.js";
 class KaraokeProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    this.engine = new StreamEngine({ delay: options.processorOptions.delay, emit: event => {
+    this.engine = new StreamEngine({ delay: options.processorOptions.delay, profile: options.processorOptions.profile, emit: event => {
       this.port.postMessage({ ...event, epoch: this.epoch }, event.samples ? [event.samples.buffer] : []);
     } });
     this.paused = true;

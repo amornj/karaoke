@@ -1,6 +1,8 @@
 import { LENGTH, BLOCK, FADE, OUTPUT, LOOKAHEAD } from "./spectral.js";
 
-export const DELAY = 11264;
+// Hidden-tab transitions produced a 186 ms inference spike on the test GPU.
+// Keep one fixed buffer with room for that burst instead of rebuffering live.
+export const DELAY = 15488;
 
 // Pick a single sample delay before connecting the processor. No rebuffering
 // or moving playback boundaries when an individual window takes longer.

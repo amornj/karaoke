@@ -1,0 +1,211 @@
+{
+  "extensionVersion": "0.4.1",
+  "hardware": "NVIDIA GeForce RTX 5070 Ti",
+  "fixture": "Local procedural noise and test-pattern WebM, output muted",
+  "method": "Sequential isolated native Chromium runs. Browser CDP only; no page debugger, no flags disabling background throttling. Actual hidden-page state recorded. Test-only timing and arrival probes; buffer replays reuse the actual StreamEngine and recorded deliveries.",
+  "limitations": [
+    "Single device and short local fixture; real YouTube audio and TV Cast were not tested.",
+    "Sequential runs and different switch counts are not a controlled throughput benchmark.",
+    "Initial visible-only inactive-tab trials were inconclusive and excluded.",
+    "Arrival replays predict coverage for a recorded trace; only the final 351 ms buffer was subsequently validated in the live switching test.",
+    "351 ms is the chosen processing-buffer floor, not end-to-end speaker latency or a guarantee under every load."
+  ],
+  "runs": [
+    {
+      "name": "baseline-measured",
+      "completed": true,
+      "normalThrottling": true,
+      "playerDebuggerAttached": false,
+      "muted": true,
+      "summary": {
+        "backgroundSeconds": 20,
+        "reportedVisibility": [
+          "hidden"
+        ],
+        "processedWindows": 210,
+        "latencyMs": 255,
+        "additionalLate": 32,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 6968,
+        "inferenceP50Ms": 75.39999997615814,
+        "inferenceP95Ms": 98.80000001192093
+      },
+      "maximumObservedRunMs": 118.19999998807907,
+      "maximumObservedQueueMs": 20
+    },
+    {
+      "name": "offscreen-switches",
+      "completed": false,
+      "normalThrottling": true,
+      "playerDebuggerAttached": false,
+      "muted": true,
+      "browserVersion": "Chrome/145.0.7632.6",
+      "summary": {
+        "backgroundSeconds": 12,
+        "tabSwitches": 3,
+        "reportedVisibility": [
+          "hidden"
+        ],
+        "processedWindows": 130,
+        "latencyMs": 255,
+        "additionalLate": 0,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 0,
+        "inferenceP50Ms": 50.30000001192093,
+        "inferenceP95Ms": 53.89999997615814,
+        "inferenceMaxMs": 55.69999998807907,
+        "queueMaxMs": 1,
+        "switching": {
+          "additionalLate": 3,
+          "additionalUnderrunSamples": 2444,
+          "additionalThinSamples": 1916
+        },
+        "bufferReplays": [
+          {
+            "delayMs": 255.41950113378684,
+            "additionalLate": 3,
+            "additionalUnderrunSamples": 2444,
+            "additionalThinSamples": 1916
+          },
+          {
+            "delayMs": 281.5419501133787,
+            "additionalLate": 2,
+            "additionalUnderrunSamples": 1187,
+            "additionalThinSamples": 1555
+          },
+          {
+            "delayMs": 290.24943310657596,
+            "additionalLate": 2,
+            "additionalUnderrunSamples": 803,
+            "additionalThinSamples": 958
+          },
+          {
+            "delayMs": 301.859410430839,
+            "additionalLate": 1,
+            "additionalUnderrunSamples": 291,
+            "additionalThinSamples": 958
+          },
+          {
+            "delayMs": 325.07936507936506,
+            "additionalLate": 1,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 837
+          },
+          {
+            "delayMs": 351.2018140589569,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 371.51927437641723,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 400.5442176870748,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 499.22902494331066,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          }
+        ]
+      },
+      "maximumObservedRunMs": 185.80000001192093,
+      "maximumObservedQueueMs": 86
+    },
+    {
+      "name": "final-background",
+      "completed": true,
+      "normalThrottling": true,
+      "playerDebuggerAttached": false,
+      "muted": true,
+      "browserVersion": "Chrome/145.0.7632.6",
+      "summary": {
+        "backgroundSeconds": 12,
+        "tabSwitches": 3,
+        "reportedVisibility": [
+          "hidden"
+        ],
+        "processedWindows": 130,
+        "latencyMs": 351,
+        "additionalLate": 0,
+        "additionalUnderrunSamples": 0,
+        "additionalThinSamples": 0,
+        "inferenceP50Ms": 50,
+        "inferenceP95Ms": 54.40000003576279,
+        "inferenceMaxMs": 58.90000003576279,
+        "queueMaxMs": 1,
+        "switching": {
+          "additionalLate": 0,
+          "additionalUnderrunSamples": 0,
+          "additionalThinSamples": 0
+        },
+        "bufferReplays": [
+          {
+            "delayMs": 255.41950113378684,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 281.5419501133787,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 290.24943310657596,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 301.859410430839,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 325.07936507936506,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 351.2018140589569,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 371.51927437641723,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 400.5442176870748,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          },
+          {
+            "delayMs": 499.22902494331066,
+            "additionalLate": 0,
+            "additionalUnderrunSamples": 0,
+            "additionalThinSamples": 0
+          }
+        ]
+      },
+      "maximumObservedRunMs": 94.20000004768372,
+      "maximumObservedQueueMs": 1
+    }
+  ]
+}

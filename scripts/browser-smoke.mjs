@@ -19,6 +19,7 @@ const errors = [];
 try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
   const extensionId = new URL(worker.url()).host;
+  const hostCount = () => worker.evaluate(async () => (await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length);
   if (process.env.COMPARE_REFERENCE === "1") {
     const bench = await context.newPage();
     await bench.goto(`chrome-extension://${extensionId}/popup.html`);
@@ -175,6 +176,7 @@ try {
     if (!state.active && !state.text.includes("Preparing")) throw Error(state.text);
   }
   assert.ok(passed, "No WebGPU processing results");
+  assert.equal(await hostCount(),1,"Processing must run in one offscreen GPU host");
   await media.locator("#subtitle-toggle").click({ timeout: 4000 });
   assert.equal(await media.locator("#subtitle-toggle").innerText(), "Subtitles on");
   const mediaTabId = await popup.evaluate(async () => {
@@ -182,11 +184,11 @@ try {
     return tab.id;
   });
   const state = () => popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "status", tabId }), mediaTabId);
-  const waitForAudio = async (afterEpoch = -1) => {
-    await popup.waitForFunction(async ({ tabId, afterEpoch }) => {
+  const waitForAudio = async (afterEpoch = -1, excludedEpoch = -1) => {
+    await popup.waitForFunction(async ({ tabId, afterEpoch, excludedEpoch }) => {
       const result = await chrome.runtime.sendMessage({ type: "status", tabId });
-      return result.enabled && result.active && result.epoch > afterEpoch && result.frames >= 10 && result.inference > 0;
-    }, { tabId: mediaTabId, afterEpoch }, { timeout: 25000 });
+      return result.enabled && result.active && result.epoch > afterEpoch && result.epoch !== excludedEpoch && result.frames >= 10 && result.inference > 0;
+    }, { tabId: mediaTabId, afterEpoch, excludedEpoch }, { timeout: 25000 });
   };
   const initialFrame = await media.locator("iframe").elementHandle();
   await initialFrame.evaluate(element => { element.dataset.modelCheck = "warm"; });
@@ -224,10 +226,16 @@ try {
   assert.equal(await media.locator("iframe").count(), 1);
   console.log("Replaced media element continued automatically");
 
+  const previousDocumentEpoch=(await state()).epoch;
   await media.goto("https://www.youtube.com/demo?track=reloaded");
   await media.locator("#file").setInputFiles({ name: "reload-noise.wav", mimeType: "audio/wav", buffer: wav });
   await media.locator("#media").evaluate(element => element.play());
-  await waitForAudio();
+  await media.locator('iframe').waitFor({state:'attached',timeout:10000});
+  // Status can briefly still belong to the document that just navigated away.
+  // Its epoch has advanced through the prior two player changes; the new
+  // content script starts a fresh epoch sequence.
+  await waitForAudio(-1,previousDocumentEpoch);
+  assert.equal(await hostCount(),1,"Navigation must not leak GPU hosts");
   assert.equal(await media.locator("iframe").getAttribute("data-model-check"), null);
   const current = await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "current", tabId }), mediaTabId);
   assert.equal(current.options.amount, 1);
@@ -252,6 +260,7 @@ try {
   assert.deepEqual(errors, []);
   await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "stop", tabId }), mediaTabId);
   await media.locator("iframe").waitFor({state:"detached",timeout:5000});
+  assert.equal(await hostCount(),0,"Stop must release the GPU host and its workers");
   console.log("Restore and controls passed");
   await media.evaluate(() => {
     document.dispatchEvent(new Event("yt-navigate-start"));
@@ -270,6 +279,7 @@ try {
   await popup.locator("#stop").click();
   await media.locator("iframe").waitFor({ state: "detached", timeout: 5000 });
   assert.equal((await state()).enabled, false);
+  await popup.waitForFunction(async () => !(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length);
   await popup.waitForFunction(() => !document.querySelector("#start").disabled);
   await popup.locator("#start").click();
   await media.bringToFront();
@@ -279,5 +289,6 @@ try {
   }, mediaTabId, {timeout:15000});
   await popup.locator("#stop").click();
   await media.locator("iframe").waitFor({state:"detached",timeout:5000});
+  assert.equal(await hostCount(),0,"Re-enabled GPU host must also close on Stop");
   console.log("Stop during startup and re-enable passed");
 } finally { await context.close(); }

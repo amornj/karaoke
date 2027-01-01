@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 const manifest = JSON.parse(await readFile("extension/manifest.json", "utf8"));
 const model = JSON.parse(await readFile("extension/model.json", "utf8"));
 for (const file of [manifest.background.service_worker, "popup.html",
-  "model.json", "model-loader.js", ...model.parts.map(part=>part.file), "inference.js", "content.js", "frame.js", "ort.webgpu.min.mjs",
+  "model.json", "model-loader.js", ...model.parts.map(part=>part.file), "inference.js", "content.js", "frame.js", "gpu-host.js", "offscreen.js", "offscreen.html", "ort.webgpu.min.mjs",
   ...manifest.web_accessible_resources.flatMap(item => item.resources)]) await access(`extension/${file}`);
 for (const file of await readdir("extension")) {
   if (file.match(/\.m?js$/)) {

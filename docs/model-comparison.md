@@ -33,13 +33,13 @@ The worst evaluated second of the centered mixture improved from 6.90 to 11.23 d
 
 The deployed RoFormer profile uses 30,429 context samples, a 4,410-sample hop, 882-sample crossfade, 882-sample reserve and 882 samples of right context. The quality comparison uses those same extraction boundaries. Offline quality scores use PyTorch; the packaged browser model's full-path output on a non-silent speech/music window matches PyTorch with RMS error 0.00001265. A subsequent silent input produces exactly zero output.
 
-## Streaming result
+## Streaming result in 0.4.0
 
 The previous HTDemucs startup selected 302 ms in the matched native-video/effects test and completed 200 windows with zero late results. RoFormer at a forced 232 ms failed with 53/200 late windows. One 255 ms trial had 1/200 late; the final bundled model completed 200 windows at 255 ms with **zero late windows, missing samples or attenuated-coverage samples**. Another run selected 287 ms under higher load and also completed 200 windows with zero late results or coverage gaps.
 
 The 255 ms run decoded 799 native video frames and dropped eight using a 30 fps local test pattern. Video/captions remain native. Tests passed same-player track changes, player replacement, full document navigation, separate-tab isolation, pitch/EQ/reverb/chorus, explicit Stop and Stop during startup.
 
-Startup automatically chooses a fixed buffer with a 255 ms floor and additional margin. **255 ms is the lowest tested passing buffer, not a guarantee for all loads; 100 ms was not achieved.** Device, pitch and Cast latency are additional. Real singing, other voices/genres, long listening sessions and a physical TV were not evaluated here.
+Version 0.4.0 automatically chose a fixed buffer with a 255 ms floor and additional margin. Later background-tab tests exposed gaps at that setting. **Version 0.4.1 hosts the worker in an offscreen document and raises the floor to 351 ms**, the shortest tested buffer with full coverage when replaying the failing tab-transition trace. The live 351 ms build passed three real tab switches. See [background measurements](background-playback.json). **100 ms was not achieved.** Device, pitch and Cast latency are additional. Real singing, other voices/genres, long listening sessions and a physical TV were not evaluated here.
 
 ## Reproduce
 

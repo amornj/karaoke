@@ -1,7 +1,9 @@
+import {createGpuHost} from './gpu-host.js';
 const allowed = url => url?.startsWith("https://www.youtube.com/");
 const commands = new Map();
 const stateKey = tabId => `tab:${tabId}`;
 const controlKey = tabId => `enabled:${tabId}`;
+const gpuHost=createGpuHost(controlFor,allowed);
 
 // Order navigation, start, adjustment and stop for each tab. A navigation
 // already in progress cannot re-enable a tab after the user presses Stop.
@@ -37,6 +39,10 @@ async function configureTab(tabId, control) {
 
 async function handle(message, sender) {
   if (sender.id !== chrome.runtime.id) throw new Error("Invalid sender");
+  if(message.type==='gpu-prepare')return inTab(sender.tab?.id,()=>gpuHost.prepare(sender));
+  if(message.type==='gpu-release' && gpuHost.isBridge(sender)) {
+    await gpuHost.release(sender.tab.id,message.sessionId);return {};
+  }
   const popup = sender.url === chrome.runtime.getURL("popup.html");
   if (message.type === "start" && popup) {
     return inTab(message.tabId, async () => {
@@ -56,6 +62,7 @@ async function handle(message, sender) {
   if (message.type === "stop" && popup) {
     return inTab(message.tabId, async () => {
       await chrome.storage.session.remove(controlKey(message.tabId));
+      await gpuHost.release(message.tabId);
       await chrome.tabs.sendMessage(message.tabId, { type: "stop" }).catch(() => {});
       await setState(message.tabId, { active: false, text: "Original audio restored" }, false);
       return { active: false, enabled: false };
@@ -96,13 +103,17 @@ async function handle(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if(message.target==='gpu-host')return;
   handle(message, sender).then(result => respond({ ok: !result?.error, ...result }))
     .catch(error => respond({ ok: false, error: error.message }));
   return true;
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
-  inTab(tabId, () => chrome.storage.session.remove([stateKey(tabId), controlKey(tabId)])).catch(() => {});
+  inTab(tabId, async() => {
+    await gpuHost.release(tabId);
+    await chrome.storage.session.remove([stateKey(tabId), controlKey(tabId)]);
+  }).catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
@@ -111,11 +122,13 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
     const control = await controlFor(tabId);
     if (!control) return;
     if (!allowed(tab.url)) {
+      await gpuHost.release(tabId);
       await chrome.storage.session.remove([stateKey(tabId), controlKey(tabId)]);
       await chrome.action.setBadgeText({ tabId, text: "" });
       return;
     }
     if (change.status === "loading") {
+      await gpuHost.release(tabId);
       await chrome.storage.session.set({ [controlKey(tabId)]: { ...control, documentId: null } });
       await setState(tabId, { active: false, text: "Enabled · waiting for the next video" }, true);
     } else {

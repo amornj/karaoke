@@ -3,8 +3,11 @@
   if (globalThis.__karaokeRelay) return;
   globalThis.__karaokeRelay = true;
   const sources = new WeakMap();
+  const captured = new Set();
   let context, moduleReady, gpu, preparing, session, configuration, observer, pageListeners;
-  let generation = 0, epoch = 0, connecting = false, timer;
+  let generation = 0, epoch = 0, connecting = false, timer, watchdog, healthCheck;
+  let processing = false, resuming;
+  let lastProgress = 0, recoveries = [];
 
   function report(text, stats = {}) {
     chrome.runtime.sendMessage({ type: "page-status", activation: configuration?.activation,
@@ -14,6 +17,8 @@
   }
 
   function pause() {
+    if (!processing) return;
+    processing = false;
     epoch++;
     if (gpu?.attached) gpu.port.postMessage({ type: "pause", epoch });
   }
@@ -33,10 +38,22 @@
   function stop(message = "Original audio restored") {
     generation++;
     clearTimeout(timer);
+    clearInterval(watchdog);
+    clearTimeout(healthCheck);
     timer = undefined;
+    watchdog = undefined;
+    healthCheck = undefined;
     observer?.disconnect();
     pageListeners?.abort();
-    detachPlayer(true);
+    detachPlayer();
+    // A previous main player can be detached during an ad and return later.
+    // Restore every still-live captured element, including that hidden player.
+    for (const reference of captured) {
+      const video = reference.deref();
+      const source = video && sources.get(video)?.source;
+      if (source) { source.disconnect(); source.connect(context.destination); }
+    }
+    captured.clear();
     gpu?.destroy();
     gpu = preparing = undefined;
     report(message);
@@ -45,15 +62,84 @@
 
   function reset() {
     if (!session) return;
-    if (session.video.paused || session.video.seeking || session.video.readyState < 2) {
+    if (!playable(session.video) || context.state !== "running") {
       pause();
+      if (playable(session.video)) resumeContext();
     } else {
+      processing = true;
+      lastProgress = context.currentTime;
       gpu.port.postMessage({ type: "reset", epoch: ++epoch, amount: configuration.options.amount });
     }
   }
 
+  function playable(video) {
+    return video?.isConnected && !video.paused && !video.ended && !video.seeking && video.readyState >= 2;
+  }
+
+  function resumeContext() {
+    if (!configuration || !context || context.state === "running" || resuming) return;
+    if (context.state === "closed") {
+      report("Audio context closed · refresh YouTube to reconnect.");
+      return;
+    }
+    const attempt = generation;
+    const task = resuming = context.resume();
+    task.then(() => {
+      if (attempt === generation && configuration) { resumePlayback(); schedule(); }
+    }).catch(error => {
+      if (attempt === generation && configuration) report("Audio paused · click Play to reconnect · " + error.message);
+    }).finally(() => { if (resuming === task) resuming = undefined; });
+  }
+
+  function resumePlayback() {
+    if (!configuration || !session) return;
+    if (!playable(session.video)) { pause(); return; }
+    if (!processing || context.state !== "running") reset();
+  }
+
+  function mediaActivity(event) {
+    if (event.target === session?.video) resumePlayback();
+    if (!session || !session.video.isConnected || event.target !== session.video) schedule();
+  }
+
+  function reconnect(reason) {
+    if (!configuration) return;
+    const now = performance.now();
+    recoveries = recoveries.filter(time => now-time < 60000);
+    if (recoveries.length >= 2) {
+      stop("AI could not reconnect · original audio restored · press Restore, then start again · " + reason);
+      return;
+    }
+    recoveries.push(now);
+    generation++;
+    detachPlayer();
+    gpu?.destroy();
+    gpu = preparing = undefined;
+    report("Reconnecting AI · " + reason);
+    schedule();
+  }
+
+  function checkPlayback() {
+    resumePlayback();
+    schedule();
+    if (!session || !processing || context.state !== "running" || !playable(session.video) ||
+        context.currentTime-lastProgress < 6 || healthCheck) return;
+    const model = gpu, progress = lastProgress, currentEpoch = epoch;
+    // Allow queued stats to arrive after a busy page before rebuilding a
+    // genuinely stalled worker. A suspended audio clock never triggers this.
+    healthCheck = setTimeout(() => {
+      healthCheck = undefined;
+      if (configuration && gpu === model && epoch === currentEpoch && lastProgress === progress &&
+          processing && context.state === "running" && playable(session?.video)) reconnect("audio stream stopped");
+    }, 1000);
+  }
+
   async function prepareModel(worklet, attempt) {
     context ??= new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
+    context.addEventListener("statechange", () => {
+      if (context.state !== "running") pause();
+      resumePlayback();
+    }, { signal: pageListeners.signal });
     await context.resume();
     if (context.state !== "running") throw new Error("Click play in the player to enable audio.");
     moduleReady ??= context.audioWorklet.addModule(worklet);
@@ -86,9 +172,9 @@
     port.onmessage = ({ data }) => {
       if (gpu !== model) return;
       if (data.type === "error") {
-        report("AI stopped · " + data.message + " · Restore original audio to retry.");
-        port.close();
+        reconnect(data.message);
       } else if (session && data.type === "stats" && data.epoch === epoch) {
+        lastProgress = context.currentTime;
         const latency = Math.round(model.info.delay * 1000 / context.sampleRate);
         const text = data.missed / data.frames > 0.1
           ? "GPU overloaded · " + data.missed + "/" + data.frames + " late · close other GPU apps"
@@ -119,7 +205,7 @@
       if (!session) report("Enabled · waiting for the next video");
       return;
     }
-    if (session?.video === video) return;
+    if (session?.video === video) { resumePlayback(); return; }
 
     connecting = true;
     const attempt = generation;
@@ -137,11 +223,13 @@
         processorOptions: { delay: model.info.delay },
         outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit",
       });
-      let source = sources.get(video);
-      if (!source) {
-        source = context.createMediaElementSource(video);
-        sources.set(video, source);
+      let record = sources.get(video);
+      if (!record) {
+        record = { source: context.createMediaElementSource(video), reference: new WeakRef(video) };
+        sources.set(video, record);
       }
+      const source = record.source;
+      captured.add(record.reference);
       // Keep a new player silent until its AI port is attached and reset.
       source.disconnect();
       source.connect(node);
@@ -153,10 +241,13 @@
       if (attempt !== generation || session !== player) return;
 
       node.onprocessorerror = () => {
-        if (session === player) report("Audio processing stopped. Restore original audio to retry.");
+        if (session === player) reconnect("audio processor stopped");
       };
-      for (const event of ["seeking", "playing", "ratechange", "loadedmetadata"]) {
+      for (const event of ["seeking", "ratechange", "loadedmetadata"]) {
         video.addEventListener(event, reset, { signal: listeners.signal });
+      }
+      for (const event of ["playing", "seeked", "canplay", "loadeddata"]) {
+        video.addEventListener(event, resumePlayback, { signal: listeners.signal });
       }
       for (const event of ["pause", "emptied", "ended"]) {
         video.addEventListener(event, pause, { signal: listeners.signal });
@@ -178,17 +269,21 @@
     if (configuration?.activation === message.activation) { schedule(); return; }
     if (configuration || gpu) stop();
     configuration = message;
+    recoveries = [];
     generation++;
     pageListeners = new AbortController();
     const options = { capture: true, signal: pageListeners.signal };
-    for (const event of ["play", "playing", "loadedmetadata", "emptied", "ended"]) {
-      document.addEventListener(event, schedule, options);
+    for (const event of ["play", "playing", "seeked", "canplay", "loadeddata", "loadedmetadata", "emptied", "ended", "timeupdate"]) {
+      document.addEventListener(event, mediaActivity, options);
     }
     document.addEventListener("yt-navigate-start", pause, options);
     document.addEventListener("yt-navigate-finish", () => { reset(); schedule(); }, options);
     document.addEventListener("yt-page-data-updated", schedule, options);
     observer = new MutationObserver(schedule);
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+    // This timer reconciles player/context state only. Audio samples still
+    // flow directly between the worklet and GPU worker without page timers.
+    watchdog = setInterval(checkPlayback, 1000);
     report("Enabled · waiting for playback");
     schedule();
   }

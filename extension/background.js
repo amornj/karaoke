@@ -29,8 +29,13 @@ async function configureTab(tabId, control) {
   const tab = await chrome.tabs.get(tabId);
   if (!allowed(tab.url)) throw new Error("Open a YouTube video first.");
   const [injected] = await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+  // A loading notification does not identify a new document. Keep the live
+  // worker until injection confirms that the top-level document changed.
+  const changed = control.documentId !== injected.documentId;
+  if (changed) await gpuHost.release(tabId);
   control = { ...control, documentId: injected.documentId };
   await chrome.storage.session.set({ [controlKey(tabId)]: control });
+  if (changed) await setState(tabId, { active: false, documentId: injected.documentId, text: "Preparing Chrome WebGPU…" }, true);
   return chrome.tabs.sendMessage(tabId, {
     type: "configure", activation: control.activation, options: control.options,
     worklet: chrome.runtime.getURL("audio-worklet.js"),
@@ -91,6 +96,8 @@ async function handle(message, sender) {
       if (!control || control.activation !== message.activation || control.documentId !== sender.documentId) return {};
       await setState(sender.tab.id, {
         active: Boolean(message.active), text: String(message.text).slice(0, 240),
+        documentId: sender.documentId,
+        activation: message.activation,
         epoch: message.epoch,
         inference: message.inference || 0, missed: message.missed, frames: message.frames,
         underrunSamples: message.underrunSamples, thinSamples: message.thinSamples,
@@ -128,9 +135,10 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
       return;
     }
     if (change.status === "loading") {
-      await gpuHost.release(tabId);
-      await chrome.storage.session.set({ [controlKey(tabId)]: { ...control, documentId: null } });
-      await setState(tabId, { active: false, text: "Enabled · waiting for the next video" }, true);
+      // Ads, provisional/cancelled loads and same-document transitions must
+      // not disconnect an otherwise playing page. A real new document is
+      // reconciled on completion; pagehide also releases its old bridge.
+      return;
     } else {
       try { await configureTab(tabId, control); }
       catch (error) { await setState(tabId, { active: false, text: error.message }, true); }

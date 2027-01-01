@@ -9,6 +9,26 @@ await cp(process.env.EXTENSION_SOURCE || "extension",extension,{recursive:true})
 const manifest = JSON.parse(await readFile(path.join(extension,"manifest.json"),"utf8"));
 manifest.host_permissions=["https://www.youtube.com/*"];
 await writeFile(path.join(extension,"manifest.json"), JSON.stringify(manifest));
+// Observe the processed fixture output, rather than accepting stale UI stats
+// as proof of playback. These probes are confined to the isolated test build.
+const contentPath=path.join(extension,'content.js');
+await writeFile(contentPath,(await readFile(contentPath,'utf8')).replace(
+  'context ??= new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });',
+  `context ??= new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
+    globalThis.fixtureAudioContext=context;
+    if(!globalThis.fixtureAudioMeter) {
+      const destination=context.destination,meter=context.createAnalyser();
+      meter.connect(destination);Object.defineProperty(context,'destination',{value:meter});
+      globalThis.fixtureAudioMeter=meter;
+    }`).replace('function report(text, stats = {}) {',
+      `globalThis.fixtureProcessorError=()=>session.node.dispatchEvent(new Event('processorerror'));
+  globalThis.fixturePlayback=()=>({epoch,processing,activation:configuration?.activation,
+        current:session?.video===findPlayer(),video:session?.video.id});
+  function report(text, stats = {}) {`));
+const backgroundPath=path.join(extension,'background.js');
+await writeFile(backgroundPath,(await readFile(backgroundPath,'utf8'))
+  .replace('chrome.tabs.onUpdated.addListener((tabId, change, tab) => {',
+    'chrome.tabs.onUpdated.addListener(globalThis.fixtureUpdateHandler=(tabId, change, tab) => {'));
 await mkdir(".local/browser-test", { recursive: true });
 const context = await chromium.launchPersistentContext(path.resolve(`.local/browser-test/profile-${Date.now()}`), {
   channel: "chromium", headless: true,
@@ -184,14 +204,152 @@ try {
     return tab.id;
   });
   const state = () => popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "status", tabId }), mediaTabId);
-  const waitForAudio = async (afterEpoch = -1, excludedEpoch = -1) => {
-    await popup.waitForFunction(async ({ tabId, afterEpoch, excludedEpoch }) => {
-      const result = await chrome.runtime.sendMessage({ type: "status", tabId });
-      return result.enabled && result.active && result.epoch > afterEpoch && result.epoch !== excludedEpoch && result.frames >= 10 && result.inference > 0;
-    }, { tabId: mediaTabId, afterEpoch, excludedEpoch }, { timeout: 25000 });
+  const audioProbe = action => worker.evaluate(async({tabId,action})=>{
+    const [injected]=await chrome.scripting.executeScript({target:{tabId},args:[action],func:async action=>{
+      const context=globalThis.fixtureAudioContext,meter=globalThis.fixtureAudioMeter;
+      if(action==='suspend')await context.suspend();
+      const samples=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(samples);
+      return {state:context.state,rms:Math.sqrt(samples.reduce((sum,x)=>sum+x*x,0)/samples.length)};
+    }});
+    return injected.result;
+  },{tabId:mediaTabId,action});
+  const waitForSound = async() => {
+    const end=Date.now()+12000;
+    while(Date.now()<end) {
+      const probe=await audioProbe('read');
+      if(probe.state==='running'&&probe.rms>1e-5)return;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    throw Error('The local fixture must produce processed audio, not silence');
   };
-  const initialFrame = await media.locator("iframe").elementHandle();
+  const waitForAudio = async (afterEpoch = -1, documentId = null) => {
+    await popup.waitForFunction(async ({ tabId, afterEpoch, documentId }) => {
+      const result = await chrome.runtime.sendMessage({ type: "status", tabId });
+      const [injected]=await chrome.scripting.executeScript({target:{tabId},func:()=>globalThis.fixturePlayback?.()});
+      const live=injected.result;
+      return result.enabled && result.active && live?.processing && live.current &&
+        result.epoch === live.epoch && result.activation === live.activation && result.epoch > afterEpoch &&
+        result.documentId === injected.documentId && (!documentId || result.documentId === documentId) &&
+        result.frames >= 10 && result.inference > 0;
+    }, { tabId: mediaTabId, afterEpoch, documentId }, { timeout: 25000, polling:100 });
+  };
+  let initialFrame = await media.locator("iframe").elementHandle();
   await initialFrame.evaluate(element => { element.dataset.modelCheck = "warm"; });
+  await worker.evaluate(tabId=>{
+    globalThis.fixtureTabUpdates=[];
+    chrome.tabs.onUpdated.addListener((id,change)=>{if(id===tabId)globalThis.fixtureTabUpdates.push(change);});
+  },mediaTabId);
+  await media.route('https://www.youtube.com/ad-fixture*',async route=>{
+    await new Promise(resolve=>setTimeout(resolve,500));
+    await route.fulfill({contentType:'text/html',body:'<title>Local ad-frame fixture</title><p>Local frame only</p>'});
+  });
+  const beforeFrameLoad=await state();
+  await media.evaluate(()=>{
+    const frame=document.createElement('iframe');frame.id='ad-fixture';
+    frame.src='/ad-fixture';document.body.append(frame);
+  });
+  await media.locator('#ad-fixture').evaluate(frame=>new Promise(resolve=>{
+    if(frame.contentDocument?.readyState==='complete')resolve();else frame.addEventListener('load',resolve,{once:true});
+  }));
+  console.log('Subframe loading events:',JSON.stringify(await worker.evaluate(()=>globalThis.fixtureTabUpdates)));
+  await popup.waitForFunction(async({tabId,frames,epoch})=>{
+    const result=await chrome.runtime.sendMessage({type:'status',tabId});
+    return result.active&&result.epoch===epoch&&result.frames>=frames+10;
+  },{tabId:mediaTabId,frames:beforeFrameLoad.frames,epoch:beforeFrameLoad.epoch},{timeout:12000});
+  assert.equal(await hostCount(),1,'Loading an ad subframe must keep the current GPU worker alive');
+  await media.locator('#ad-fixture').evaluate(frame=>frame.remove());
+  console.log('Subframe loading preserves continuous AI playback');
+  await waitForSound();
+  const beforeCancelledLoad=await state();
+  // Replay the extension's actual Chrome-event handler with a loading/complete
+  // notification whose top-level document is unchanged. This is a simulated
+  // lifecycle notification, not proof that a particular live ad emits it.
+  await worker.evaluate(async tabId=>{
+    const tab=await chrome.tabs.get(tabId);
+    globalThis.fixtureUpdateHandler(tabId,{status:'loading'},tab);
+    await new Promise(resolve=>setTimeout(resolve,300));
+    globalThis.fixtureUpdateHandler(tabId,{status:'complete'},tab);
+  },mediaTabId);
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  await popup.waitForFunction(async({tabId,frames,epoch})=>{
+    const result=await chrome.runtime.sendMessage({type:'status',tabId});
+    return result.active&&result.epoch===epoch&&result.frames>=frames+20;
+  },{tabId:mediaTabId,frames:beforeCancelledLoad.frames,epoch:beforeCancelledLoad.epoch},{timeout:12000});
+  await waitForSound();
+  assert.equal(await initialFrame.evaluate(frame=>frame.isConnected),true,'An aborted load must preserve the warm model');
+  console.log('Same-document loading notification preserves the model and audio');
+  await audioProbe('suspend');
+  await waitForSound();
+  console.log('Suspended audio context recovers automatically');
+  const beforeSeek=await state();
+  await media.locator('#media').evaluate(video=>{
+    // Some player transitions end at seeked/canplay without a fresh playing
+    // event. Keep the actual browser seek, suppress only the redundant event.
+    video.addEventListener('playing',event=>event.stopImmediatePropagation(),{capture:true,once:true});
+    video.currentTime+=2;
+  });
+  await waitForAudio(beforeSeek.epoch);
+  await waitForSound();
+  console.log('Seek completion resumes AI without a playing event');
+  const beforeControlledSeek=await state();
+  await media.locator('#media').evaluate(video=>{
+    // Hold the seeking flag until seeked, as during an unbuffered transition.
+    // The local blob often completes too quickly to expose that ordering.
+    Object.defineProperty(video,'seeking',{value:true,configurable:true});
+    video.dispatchEvent(new Event('seeking'));
+    delete video.seeking;
+    video.dispatchEvent(new Event('seeked'));
+  });
+  await waitForAudio(beforeControlledSeek.epoch);
+  await waitForSound();
+  console.log('Controlled seeking/seeked sequence recovers without playing');
+  for(let cycle=0;cycle<3;cycle++) {
+    const startEpoch=(await state()).epoch;
+    await media.evaluate(()=>{
+      const main=document.getElementById('media');main.pause();
+      globalThis.fixtureMainVideo=main;
+      const ad=document.createElement('video');ad.id='ad-media';ad.style.width='800px';ad.controls=true;ad.src=main.src;
+      main.replaceWith(ad);ad.play().catch(()=>{});
+    });
+    await waitForAudio(startEpoch);
+    await waitForSound();
+    const adEpoch=(await state()).epoch;
+    await media.evaluate(()=>{
+      const ad=document.getElementById('ad-media');ad.pause();
+      const main=globalThis.fixtureMainVideo;ad.replaceWith(main);main.play().catch(()=>{});
+    });
+    await waitForAudio(adEpoch);
+    await waitForSound();
+    assert.equal(await initialFrame.evaluate(frame=>frame.isConnected),true);
+    assert.equal(await hostCount(),1);
+  }
+  console.log('Three main/ad/main player cycles retain audible AI output');
+  const beforeWorkerLoss=await state();
+  const lostWorker=await worker.evaluate(tabId=>chrome.runtime.sendMessage({target:'gpu-host',type:'release',tabId}),mediaTabId);
+  console.log('Terminated test worker:',JSON.stringify({lostWorker,beforeWorkerLoss}));
+  // Kill the test worker without notifying the page, as with a lost renderer.
+  // The audio-clock watchdog must notice and create a fresh worker by itself.
+  await media.waitForFunction(()=>!document.querySelector('iframe[data-model-check="warm"]'),null,{timeout:20000});
+  await popup.waitForFunction(async({tabId,epoch})=>{
+    const result=await chrome.runtime.sendMessage({type:'status',tabId});
+    return result.enabled&&result.active&&result.epoch>epoch&&result.frames>=10&&result.inference>0;
+  },{tabId:mediaTabId,epoch:beforeWorkerLoss.epoch},{timeout:30000});
+  await waitForAudio(beforeWorkerLoss.epoch);
+  await waitForSound();
+  assert.equal(await initialFrame.evaluate(frame=>frame.isConnected),false,'A dead worker must be replaced');
+  initialFrame=await media.locator('iframe').elementHandle();
+  await initialFrame.evaluate(frame=>{frame.dataset.modelCheck='warm';});
+  console.log('Unannounced worker loss reconnects automatically with audible AI output');
+  const beforePause=await state();
+  await media.locator('#media').evaluate(video=>video.pause());
+  const pausedTime=await media.locator('#media').evaluate(video=>video.currentTime);
+  await new Promise(resolve=>setTimeout(resolve,2200));
+  assert.equal(await media.locator('#media').evaluate(video=>video.paused),true,'Recovery must respect a user pause');
+  assert.ok(Math.abs(await media.locator('#media').evaluate(video=>video.currentTime)-pausedTime)<.05);
+  await media.locator('#media').evaluate(video=>video.play());
+  await waitForAudio(beforePause.epoch);
+  await waitForSound();
+  console.log('Explicit pause stays paused until playback is resumed');
   let before = await state();
   await media.evaluate(() => {
     document.dispatchEvent(new Event("yt-navigate-start"));
@@ -226,15 +384,16 @@ try {
   assert.equal(await media.locator("iframe").count(), 1);
   console.log("Replaced media element continued automatically");
 
-  const previousDocumentEpoch=(await state()).epoch;
   await media.goto("https://www.youtube.com/demo?track=reloaded");
+  const reloadedDocumentId=await worker.evaluate(async tabId=>{
+    const [injected]=await chrome.scripting.executeScript({target:{tabId},func:()=>true});
+    return injected.documentId;
+  },mediaTabId);
   await media.locator("#file").setInputFiles({ name: "reload-noise.wav", mimeType: "audio/wav", buffer: wav });
   await media.locator("#media").evaluate(element => element.play());
   await media.locator('iframe').waitFor({state:'attached',timeout:10000});
-  // Status can briefly still belong to the document that just navigated away.
-  // Its epoch has advanced through the prior two player changes; the new
-  // content script starts a fresh epoch sequence.
-  await waitForAudio(-1,previousDocumentEpoch);
+  // Read fresh status for this document, not the previous page's cached stats.
+  await waitForAudio(-1,reloadedDocumentId);
   assert.equal(await hostCount(),1,"Navigation must not leak GPU hosts");
   assert.equal(await media.locator("iframe").getAttribute("data-model-check"), null);
   const current = await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: "current", tabId }), mediaTabId);
@@ -291,4 +450,33 @@ try {
   await media.locator("iframe").waitFor({state:"detached",timeout:5000});
   assert.equal(await hostCount(),0,"Re-enabled GPU host must also close on Stop");
   console.log("Stop during startup and re-enable passed");
+  await popup.waitForFunction(()=>!document.querySelector('#start').disabled);
+  await popup.locator('#start').click();
+  await waitForAudio();
+  const beforeFinalAd=(await state()).epoch;
+  await media.evaluate(()=>{
+    const main=document.getElementById('media');main.pause();globalThis.fixtureMainVideo=main;
+    const ad=document.createElement('video');ad.id='ad-media';ad.style.width='800px';ad.src=main.src;
+    main.replaceWith(ad);ad.play().catch(()=>{});
+  });
+  await waitForAudio(beforeFinalAd);
+  await waitForSound();
+  await worker.evaluate(tabId=>chrome.scripting.executeScript({target:{tabId},func:()=>globalThis.fixtureProcessorError()}),mediaTabId);
+  await popup.waitForFunction(async tabId=>{
+    const result=await chrome.runtime.sendMessage({type:'status',tabId});
+    return result.enabled&&!result.active&&/Reconnecting|Preparing/.test(result.text);
+  },mediaTabId,{timeout:20000});
+  await popup.locator('#stop').click();
+  await media.locator('iframe').waitFor({state:'detached',timeout:5000});
+  await waitForSound();
+  await media.evaluate(()=>{
+    const ad=document.getElementById('ad-media');ad.pause();
+    const main=globalThis.fixtureMainVideo;ad.replaceWith(main);main.play().catch(()=>{});
+  });
+  await waitForSound();
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  assert.equal((await state()).enabled,false);
+  assert.equal(await hostCount(),0);
+  assert.equal(await media.locator('iframe').count(),0);
+  console.log('Stop during automatic recovery restores both the ad and returning main player');
 } finally { await context.close(); }

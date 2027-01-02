@@ -1,4 +1,4 @@
-Local Karaoke 0.4
+YouTube Karaoke 0.4 (formerly Local Karaoke)
 
 Mel-Band RoFormer, Kimberley Jensen pretrained vocal checkpoint (MIT).
 https://huggingface.co/KimberleyJSN/melbandroformer

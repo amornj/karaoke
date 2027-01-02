@@ -1,4 +1,6 @@
-# Local Karaoke 0.4.3
+# YouTube Karaoke 0.4.4
+
+Previously named Local Karaoke. Version 0.4.4 updates the product name and icons for the Chrome Web Store; the model and audio processing are unchanged from 0.4.3. See the [privacy policy](PRIVACY.md).
 
 A Chrome extension for local AI vocal removal and pitch shifting on YouTube. Chrome runs the bundled **Mel-Band RoFormer** model using ONNX Runtime Web with WebGPU. The audio path needs no local server, API token, Python installation or initial weight download. Toolbar and popup behavior are unchanged from 0.3.2.
 
@@ -7,7 +9,7 @@ Version 0.4.3 measures warmed processing speed at startup and automatically sele
 ## Install or update
 
 1. Get this repository using Git or the GitHub **Code → Download ZIP** menu and extract it. Use the complete **extension** folder, including all six `vocal-model-*.bin` files, `model.json` and the WASM files. The model is about **463 MB**; keep every part together.
-2. Use desktop Chrome 132+ with graphics acceleration enabled. Open `chrome://extensions`, enable **Developer mode**, then choose **Load unpacked** and select **extension**. For an update, copy all files from the new **extension** folder into the folder Chrome already loads, click **Reload** on Local Karaoke, and refresh existing YouTube tabs. This keeps one installed copy and ensures the worker and audio worklet use the same version.
+2. Use desktop Chrome 132+ with graphics acceleration enabled. Open `chrome://extensions`, enable **Developer mode**, then choose **Load unpacked** and select **extension**. For an update, copy all files from the new **extension** folder into the folder Chrome already loads, click **Reload** on YouTube Karaoke (previously Local Karaoke), and refresh existing YouTube tabs. This keeps one installed copy and ensures the worker and audio worklet use the same version.
 3. Play a video on www.youtube.com. Click the extension, wait for **Connected**, then **Remove vocals in this tab**. Original audio plays during model startup. The ON badge indicates that vocal removal is enabled for this tab, including while waiting for the next video. Use **Restore original audio** to stop it. The extension stores settings locally.
 4. Version 0.2 users can close the legacy server terminal. The old Python helpers in this repository are only for legacy testing or model export.
 
